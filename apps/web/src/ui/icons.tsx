@@ -1,0 +1,123 @@
+import { memo } from 'react';
+
+/**
+ * Original line icons (24×24 grid, stroke-based) — drawn from scratch, no
+ * vendor assets. `c` marks the "construction/accent" colour stroke.
+ */
+const P: Record<string, string> = {
+  line: 'M4 20 20 4|c:M2.5 21.5h3v-3h-3zM18.5 5.5h3v-3h-3z',
+  polyline: 'M3 19l5-10 6 6 7-11|c:M2 18h2v2H2zM7 8h2v2H7zM13 14h2v2h-2zM20 3h2v2h-2z',
+  circle: 'M12 3a9 9 0 1 0 0.01 0|c:M11 11h2v2h-2z',
+  arc: 'M4 19A10 10 0 0 1 20 9|c:M3 18h2v2H3zM19 8h2v2h-2zM8.5 8.5h2v2h-2z',
+  rectangle: 'M3 6h18v12H3z|c:M2 5h2v2H2zM20 17h2v2h-2z',
+  polygon: 'M12 3l8.5 6.2-3.3 10H6.8L3.5 9.2z',
+  ellipse: 'M12 6c5 0 9 2.7 9 6s-4 6-9 6-9-2.7-9-6 4-6 9-6z|c:M11 11h2v2h-2z',
+  hatch: 'M3 4h18v16H3z|c:M3 10l6-6M3 16 15 4M5 20 21 4M11 20l10-10M17 20l4-4',
+  gradient: 'M3 4h18v16H3z|c:M5 18 19 6',
+  point: 'M12 7v10M7 12h10',
+  xline: 'M2 22 22 2|c:M11 11h2v2h-2z',
+  ray: 'M5 19 22 2|c:M3 18h3v3H3z',
+  spline: 'M3 18c4-14 8 6 12-6s4-6 6-7',
+  region: 'M4 8l6-4 10 5-2 10-11 1z|c:M4 8l6-4 10 5-2 10-11 1z',
+  boundary: 'M4 4h16v16H4z|c:M8 8h8v8H8z',
+  move: 'M12 2v20M2 12h20M12 2l-3 3M12 2l3 3M12 22l-3-3M12 22l3-3M2 12l3-3M2 12l3 3M22 12l-3-3M22 12l-3 3',
+  copy: 'M8 8h12v12H8z|c:M4 4h12v3M4 4v12h3',
+  rotate: 'M19 12a7 7 0 1 1-2-5M17 3v4h-4|c:M11 11h2v2h-2z',
+  mirror: 'M12 2v20|c:M4 6l5 6-5 6zM20 6l-5 6 5 6z',
+  trim: 'M3 12h7M14 12h7|c:M12 3v18M8 10l4 4M8 14l4-4',
+  extend: 'M3 12h12|c:M20 3v18M15 9l3 3-3 3',
+  fillet: 'M4 20V10a6 6 0 0 1 6-6h10',
+  chamfer: 'M4 20V10l6-6h10',
+  scale: 'M4 20h8v-8H4z|c:M10 4h10v10M14 10l6-6',
+  offset: 'M3 17h18M3 7h18|c:M12 9v6M10 13l2 2 2-2',
+  erase: 'M5 7h14M9 7V4h6v3M7 7l1 13h8l1-13|c:M10 10v7M14 10v7',
+  explode: 'M12 12m-2 0a2 2 0 1 0 4 0 2 2 0 1 0-4 0|c:M12 2v5M12 17v5M2 12h5M17 12h5M5 5l3 3M16 16l3 3M19 5l-3 3M5 19l3-3',
+  array: 'M3 3h5v5H3zM10 3h5v5h-5zM17 3h4v5h-4zM3 10h5v5H3zM10 10h5v5h-5zM3 17h5v4H3z',
+  stretch: 'M3 6h8v12H3z|c:M11 6h10v12H11M15 12h6M18 9l3 3-3 3',
+  join: 'M3 12h7M14 12h7|c:M9 9l3 3-3 3M15 9l-3 3 3 3',
+  break: 'M3 12h6M15 12h6|c:M10 8l4 8',
+  layers: 'M12 3 2 8l10 5 10-5z|c:M2 12l10 5 10-5M2 16l10 5 10-5',
+  props: 'M4 4h16v16H4zM4 9h16M9 9v11',
+  matchprop: 'M14 3l7 7-9 9-7-7z|c:M3 21l4-4',
+  text: 'M5 5h14M12 5v15M9 20h6',
+  mtext: 'M4 4h16v16H4z|c:M8 8h8M12 8v9',
+  dimlinear: 'M4 4v16M20 4v16|c:M4 10h16M4 10l3-2M4 10l3 2M20 10l-3-2M20 10l-3 2',
+  dimaligned: 'M3 15 15 3M9 21 21 9|c:M6 18 18 6',
+  dimradius: 'M12 12m-8 0a8 8 0 1 0 16 0 8 8 0 1 0-16 0|c:M12 12l6-6M15 6h3v3',
+  leader: 'M4 20l8-8h8|c:M4 20l1-4M4 20l4-1',
+  table: 'M3 5h18v14H3zM3 10h18M3 15h18M9 5v14M15 5v14',
+  block: 'M4 7l8-4 8 4v10l-8 4-8-4z|c:M4 7l8 4 8-4M12 11v10',
+  insert: 'M4 7l8-4 8 4v10l-8 4-8-4z|c:M12 7v8M9 12l3 3 3-3',
+  bedit: 'M4 7l8-4 8 4v6|c:M14 20l7-7-2-2-7 7v2z',
+  zoomExt: 'M10 10m-6 0a6 6 0 1 0 12 0 6 6 0 1 0-12 0M15 15l6 6|c:M7 10h6M10 7v6',
+  zoomWin: 'M10 10m-6 0a6 6 0 1 0 12 0 6 6 0 1 0-12 0M15 15l6 6|c:M7.5 7.5h5v5h-5z',
+  pan: 'M8 13V5a1.5 1.5 0 0 1 3 0v6V3.5a1.5 1.5 0 0 1 3 0V11V5a1.5 1.5 0 0 1 3 0v9c0 4-3 7-6 7s-5-2-7-6l-2-4a1.5 1.5 0 0 1 2.5-1.5L8 13',
+  orbit: 'M12 12m-3 0a3 3 0 1 0 6 0 3 3 0 1 0-6 0|c:M3 12c0-3 4-5 9-5s9 2 9 5-4 5-9 5M8 15l4 2-2 3',
+  measure: 'M3 17 17 3l4 4L7 21z|c:M7 13l2 2M10 10l2 2M13 7l2 2',
+  dist: 'M4 12h16|c:M4 8v8M20 8v8',
+  area: 'M4 18 8 5l9 3 3 10z|c:M8 12h6',
+  newDoc: 'M6 2h9l5 5v15H6z|c:M15 2v5h5',
+  open: 'M3 6h6l2 2h10v11H3z',
+  save: 'M4 3h13l3 3v15H4z|c:M8 3v5h8V3M8 14h8v7H8z',
+  saveAs: 'M4 3h13l3 3v15H4z|c:M8 3v5h8V3M14 14l5 5M14 19l5-5',
+  undo: 'M9 14 4 9l5-5|c:M4 9h11a5 5 0 0 1 0 10h-3',
+  redo: 'M15 14l5-5-5-5|c:M20 9H9a5 5 0 0 0 0 10h3',
+  plot: 'M7 9V3h10v6M5 9h14v8h-2v4H7v-4H5z|c:M9 15h6',
+  share: 'M18 5m-2 0a2 2 0 1 0 4 0 2 2 0 1 0-4 0M6 12m-2 0a2 2 0 1 0 4 0 2 2 0 1 0-4 0M18 19m-2 0a2 2 0 1 0 4 0 2 2 0 1 0-4 0|c:M8 11l8-5M8 13l8 5',
+  box: 'M4 8l8-4 8 4v9l-8 4-8-4z|c:M4 8l8 4 8-4M12 12v9',
+  cylinder: 'M5 6c0-1.7 3-3 7-3s7 1.3 7 3v12c0 1.7-3 3-7 3s-7-1.3-7-3z|c:M5 6c0 1.7 3 3 7 3s7-1.3 7-3',
+  cone: 'M12 3 4 18c0 1.7 3.6 3 8 3s8-1.3 8-3z|c:M4 18c0-1.7 3.6-3 8-3s8 1.3 8 3',
+  sphere: 'M12 3a9 9 0 1 0 0.01 0|c:M3 12c0 2 4 3.5 9 3.5s9-1.5 9-3.5',
+  torus: 'M12 7c5 0 9 2.2 9 5s-4 5-9 5-9-2.2-9-5 4-5 9-5z|c:M9 12c0-.8 1.3-1.5 3-1.5s3 .7 3 1.5-1.3 1.5-3 1.5-3-.7-3-1.5z',
+  wedge: 'M3 18h14l4-4V6L3 18|c:M21 6l-4 12',
+  pyramid: 'M12 3 3 18l9 3 9-3z|c:M12 3v18',
+  extrude: 'M4 16l8 4 8-4-8-4z|c:M12 12V3M9 6l3-3 3 3',
+  revolve: 'M12 3v18|c:M6 8c-2 1-2 7 0 8M18 8c2 1 2 7 0 8M16 17l2-1 1 2',
+  sweep: 'M3 19c5 0 4-14 9-14s6 9 9 9|c:M2 17h3v4H2z',
+  loft: 'M4 18h6M14 6h6|c:M4 18l10-12M10 18l10-12',
+  presspull: 'M4 14h16v6H4z|c:M12 3v8M9 6l3-3 3 3',
+  union: 'M9 9m-6 0a6 6 0 1 0 12 0 6 6 0 1 0-12 0|c:M15 15m-6 0a6 6 0 1 0 12 0 6 6 0 1 0-12 0',
+  subtract: 'M9 9m-6 0a6 6 0 1 0 12 0 6 6 0 1 0-12 0|c:M15 15m-6 0a6 6 0 1 0 12 0',
+  intersect: 'M9 9m-6 0a6 6 0 1 0 12 0 6 6 0 1 0-12 0M15 15m-6 0a6 6 0 1 0 12 0 6 6 0 1 0-12 0',
+  ucs: 'M5 19V5M5 19h14|c:M5 5l-2 3M5 5l2 3M19 19l-3-2M19 19l-3 2',
+  viewcube: 'M4 8l8-4 8 4v8l-8 4-8-4z|c:M12 12v8M4 8l8 4 8-4',
+  visualstyle: 'M12 3a9 9 0 1 0 0.01 0|c:M12 3a9 9 0 0 1 0 18z',
+  export: 'M6 2h9l5 5v15H6z|c:M12 10v8M9 15l3 3 3-3',
+  import: 'M6 2h9l5 5v15H6z|c:M12 18v-8M9 13l3-3 3 3',
+  sheet: 'M3 4h18v16H3z|c:M13 15h8M13 15v5',
+  constraint: 'M6 6m-2 0a2 2 0 1 0 4 0 2 2 0 1 0-4 0M18 18m-2 0a2 2 0 1 0 4 0 2 2 0 1 0-4 0|c:M8 8l8 8',
+  cleanup: 'M4 20l7-7|c:M11 13l6-9 3 2-6 9z',
+  settings: 'M12 12m-3 0a3 3 0 1 0 6 0 3 3 0 1 0-6 0|c:M12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M19 5l-2 2M7 17l-2 2',
+  close: 'M6 6l12 12M18 6 6 18',
+  chevronDown: 'M6 9l6 6 6-6',
+  search: 'M10 10m-6 0a6 6 0 1 0 12 0 6 6 0 1 0-12 0M15 15l6 6',
+  bulbOn: 'M9 18h6M10 21h4M12 3a6 6 0 0 1 4 10.5V16H8v-2.5A6 6 0 0 1 12 3z',
+  sun: 'M12 12m-4 0a4 4 0 1 0 8 0 4 4 0 1 0-8 0M12 2v2M12 20v2M2 12h2M20 12h2M5 5l1.5 1.5M17.5 17.5 19 19M19 5l-1.5 1.5M6.5 17.5 5 19',
+  snow: 'M12 2v20M3.5 7l17 10M20.5 7l-17 10|c:M9 4l3 2 3-2M9 20l3-2 3 2',
+  lockOpen: 'M6 11h12v10H6zM9 11V7a3 3 0 0 1 6 0',
+  lockClosed: 'M6 11h12v10H6zM9 11V7a3 3 0 0 1 6 0v4',
+  printer: 'M7 9V3h10v6M5 9h14v8h-2v4H7v-4H5z',
+  noPrint: 'M7 9V3h10v6M5 9h14v8h-2v4H7v-4H5z|c:M3 3l18 18',
+  check: 'M4 12l5 5L20 6',
+  home: 'M3 11l9-7 9 7M5 9.5V20h5v-6h4v6h5V9.5',
+  freeOrbit: 'M12 12m-3 0a3 3 0 1 0 6 0 3 3 0 1 0-6 0|c:M12 3a9 9 0 1 1-9 9M3 7v5h5',
+  walk: 'M13 4m-2 0a2 2 0 1 0 4 0 2 2 0 1 0-4 0M9 21l2-6 3 3v3M7 12l3-4 4 1 2 3M11 15l1-6',
+  plus: 'M12 5v14M5 12h14',
+  minus: 'M5 12h14',
+  star: 'M12 3l2.6 5.6 6 .6-4.5 4 1.3 6L12 16.3 6.6 19.2l1.3-6-4.5-4 6-.6z',
+};
+
+export type IconName = keyof typeof P;
+
+export const Icon = memo(function Icon({ name, size = 16, className = '' }: { name: string; size?: number; className?: string }) {
+  const def = P[name] ?? P.star!;
+  const parts = def.split('|');
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" strokeWidth={1.6} strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden>
+      {parts.map((d, i) => {
+        const accent = d.startsWith('c:');
+        return <path key={i} d={accent ? d.slice(2) : d} stroke={accent ? '#5fb0ff' : 'currentColor'} />;
+      })}
+    </svg>
+  );
+});

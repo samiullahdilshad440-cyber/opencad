@@ -1,0 +1,966 @@
+import {
+  entityBBox, mat4FromAffine2, solidMesh, worldToUcs, ucsToWorld,
+  type Affine2, type BBox, type CadDocument, type CadEntity, type DocOp, type Handle, type SolidEntity, type SolidShape,
+  type Ucs, type Vec2, type Vec3, type VisualStyleName,
+} from '@opencad/cad-core';
+import * as THREE from 'three';
+import { colorRgb, effectiveColor, isAci7 } from './colors';
+import { LT_SCREEN_DASH, patternUniforms } from './linetypes';
+import { LINE_FRAGMENT, LINE_VERTEX, TEXT_FRAGMENT, TEXT_VERTEX } from './shaders';
+import { entityZRange, F32_STRIDE, SegmentBuilder, tessellateEntity, U8_STRIDE } from './tessellate';
+import { GLYPH_CELL_EM, GlyphAtlas, TEXT_F32, TEXT_U8, TextBuilder } from './text';
+import type { View3 } from './view3';
+
+/**
+ * WebGL2 renderer (three.js for context, materials, lights and meshes; custom
+ * instanced shaders for all CAD linework).
+ *
+ * Design points (see docs/SPEC-ADDENDUM.md):
+ *  - Geometry lives in spatial chunks; a DocOp touches one chunk, so edits
+ *    re-tessellate a few hundred entities, not the drawing.
+ *  - Floating origin: every chunk stores float32 offsets from its own origin;
+ *    each frame its model matrix is (origin − view target), computed in float64.
+ *    Drawings at survey coordinates (500000, 4200000) stay jitter-free.
+ *  - LOD: chunks are tessellated for the zoom they were built at; once the
+ *    view is idle, visible chunks that are too coarse (or wastefully fine) are
+ *    rebuilt under a per-frame time budget.
+ *  - Nothing here touches React; the ViewController calls render() from rAF.
+ */
+
+export interface Rect { x: number; y: number; w: number; h: number }
+
+export interface FrameParams {
+  view: View3;
+  style: VisualStyleName;
+  lwDisplay: boolean;
+  transparency: boolean;
+  grid: boolean;
+  ucs: Ucs;
+  /** Paper space: sheet + one model viewport (MVIEW). */
+  layout?: { shadow: Rect; paper: Rect; viewport: Rect; modelView: View3 };
+}
+
+type FaceMode = 'none' | 'depth' | 'phong' | 'gooch' | 'pbr' | 'xray';
+const STYLES: Record<VisualStyleName, { faces: FaceMode; solidEdges: boolean; depth: boolean; lineweights: boolean; silhouettes: boolean }> = {
+  '2dwireframe': { faces: 'none', solidEdges: true, depth: false, lineweights: true, silhouettes: false },
+  wireframe: { faces: 'none', solidEdges: true, depth: false, lineweights: false, silhouettes: false },
+  hidden: { faces: 'depth', solidEdges: true, depth: true, lineweights: false, silhouettes: true },
+  shaded: { faces: 'phong', solidEdges: false, depth: true, lineweights: false, silhouettes: false },
+  shadedEdges: { faces: 'phong', solidEdges: true, depth: true, lineweights: false, silhouettes: true },
+  conceptual: { faces: 'gooch', solidEdges: true, depth: true, lineweights: false, silhouettes: true },
+  realistic: { faces: 'pbr', solidEdges: false, depth: true, lineweights: false, silhouettes: false },
+  xray: { faces: 'xray', solidEdges: true, depth: false, lineweights: false, silhouettes: false },
+};
+
+/**
+ * View-dependent silhouettes of curved solids ("inverted hull"): back faces
+ * pushed outward by a constant pixel width along their screen-space normal;
+ * the front faces hide everything except a thin rim at the outline.
+ */
+const SILHOUETTE_VERTEX = `
+uniform vec2 uResolution;
+uniform float uWidth;
+void main() {
+  vec4 clip = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+  vec3 n = normalize(normalMatrix * normal);
+  vec2 d = (projectionMatrix * vec4(n, 0.0)).xy;
+  float l = length(d);
+  if (l > 1e-6) clip.xy += d / l * uWidth * 2.0 / uResolution * clip.w;
+  gl_Position = clip;
+}`;
+const SILHOUETTE_FRAGMENT = `
+uniform vec3 uColor;
+void main() { gl_FragColor = vec4(uColor, 1.0); }`;
+
+interface Chunk {
+  key: string;
+  origin: Vec3;
+  handles: Set<Handle>;
+  dirty: boolean;
+  /** Edit-dirty (rebuild now) vs LOD-dirty (rebuild when budget allows). */
+  urgent: boolean;
+  lod: number;
+  segs: number;
+  box: { minX: number; minY: number; minZ: number; maxX: number; maxY: number; maxZ: number };
+  lines: THREE.Mesh | null;
+  text: THREE.Mesh | null;
+}
+
+const BUILD_BUDGET_MS = 10;
+const TARGET_PER_CHUNK = 1500;
+const ORDER = { grid: 0, halo: 1, hover: 2, faces: 3, lines: 4, text: 5, ghost: 6 };
+
+const quadIndex = () => new THREE.BufferAttribute(new Uint16Array([0, 2, 1, 1, 2, 3]), 1);
+const lineQuad = () => new THREE.BufferAttribute(new Float32Array([0, -1, 0, 0, 1, 0, 1, -1, 0, 1, 1, 0]), 3);
+const textQuad = () => new THREE.BufferAttribute(new Float32Array([0, 0, 0, 0, 1, 0, 1, 0, 0, 1, 1, 0]), 3);
+
+const lineGeometry = (d: { f32: Float32Array; u8: Uint8Array; count: number }): THREE.InstancedBufferGeometry => {
+  const g = new THREE.InstancedBufferGeometry();
+  g.setIndex(quadIndex());
+  g.setAttribute('position', lineQuad());
+  const fb = new THREE.InstancedInterleavedBuffer(d.f32, F32_STRIDE);
+  g.setAttribute('iA', new THREE.InterleavedBufferAttribute(fb, 3, 0));
+  g.setAttribute('iB', new THREE.InterleavedBufferAttribute(fb, 3, 3));
+  g.setAttribute('iDist', new THREE.InterleavedBufferAttribute(fb, 1, 6));
+  const ub = new THREE.InstancedInterleavedBuffer(d.u8, U8_STRIDE);
+  g.setAttribute('iColor', new THREE.InterleavedBufferAttribute(ub, 4, 0, true));
+  g.setAttribute('iMeta', new THREE.InterleavedBufferAttribute(ub, 4, 4, false));
+  g.instanceCount = d.count;
+  return g;
+};
+
+const textGeometry = (d: { f32: Float32Array; u8: Uint8Array; count: number }): THREE.InstancedBufferGeometry => {
+  const g = new THREE.InstancedBufferGeometry();
+  g.setIndex(quadIndex());
+  g.setAttribute('position', textQuad());
+  const fb = new THREE.InstancedInterleavedBuffer(d.f32, TEXT_F32);
+  g.setAttribute('iOrigin', new THREE.InterleavedBufferAttribute(fb, 3, 0));
+  g.setAttribute('iAxes', new THREE.InterleavedBufferAttribute(fb, 4, 3));
+  g.setAttribute('iUv', new THREE.InterleavedBufferAttribute(fb, 4, 7));
+  const ub = new THREE.InstancedInterleavedBuffer(d.u8, TEXT_U8);
+  g.setAttribute('iColor', new THREE.InterleavedBufferAttribute(ub, 4, 0, true));
+  g.setAttribute('iMeta', new THREE.InterleavedBufferAttribute(ub, 4, 4, false));
+  g.instanceCount = d.count;
+  return g;
+};
+
+const v3 = (x: number, y: number, z: number): Vec3 => ({ x, y, z });
+
+export class CadRenderer {
+  readonly gl: THREE.WebGLRenderer;
+  private scene = new THREE.Scene();
+  private persp = new THREE.PerspectiveCamera(40, 1, 0.1, 1000);
+  private ortho = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.1, 1000);
+  private hemi = new THREE.HemisphereLight(0xffffff, 0x444444, 1.2);
+  private sun = new THREE.DirectionalLight(0xffffff, 2.2);
+
+  private doc: CadDocument | null = null;
+  private offDoc: (() => void) | null = null;
+  private chunks = new Map<string, Chunk>();
+  private entityChunk = new Map<Handle, Chunk>();
+  private infinite = new Set<Handle>();
+  private solids = new Map<Handle, THREE.Mesh>();
+  private solidZ = new Map<Handle, [number, number]>();
+  private dirtySolids = new Set<Handle>();
+  private faceMode: string | null = null;
+  private cellSize = 1000;
+  private rechunkSuppressedUntil = 0;
+
+  private builder = new SegmentBuilder();
+  private atlas: GlyphAtlas;
+  private atlasTex: THREE.CanvasTexture;
+  private atlasVersion = -1;
+  private textBuilder: TextBuilder;
+
+  private shared: Record<string, THREE.IUniform>;
+  private lineMat: THREE.RawShaderMaterial;
+  private gridMat: THREE.RawShaderMaterial;
+  private haloMat: THREE.RawShaderMaterial;
+  private hoverMat: THREE.RawShaderMaterial;
+  private ghostMat: THREE.RawShaderMaterial;
+  private textMat: THREE.RawShaderMaterial;
+  private faceMats = new Map<string, THREE.Material>();
+  private faceGeoms = new Map<string, THREE.BufferGeometry>();
+
+  private grid: { mesh: THREE.Mesh | null; key: string } = { mesh: null, key: '' };
+  private inf: { mesh: THREE.Mesh | null; key: string } = { mesh: null, key: '' };
+  private halo: { mesh: THREE.Mesh | null; handles: Handle[]; origin: Vec3; dirty: boolean } = { mesh: null, handles: [], origin: v3(0, 0, 0), dirty: false };
+  private hoverB: { mesh: THREE.Mesh | null; handle: Handle | null; origin: Vec3; dirty: boolean } = { mesh: null, handle: null, origin: v3(0, 0, 0), dirty: false };
+  private ghost: { mesh: THREE.Mesh | null; handles: Handle[]; origin: Vec3; m: Affine2 | null; dirty: boolean } = { mesh: null, handles: [], origin: v3(0, 0, 0), m: null, dirty: false };
+
+  private width = 1;
+  private height = 1;
+  private viewKey = '';
+  private viewChangedAt = 0;
+  private lodCheckPending = false;
+  private docVersion = 0;
+
+  /** Frame statistics for the performance HUD / benchmarks. */
+  stats = { chunks: 0, visibleChunks: 0, segments: 0, glyphs: 0, buildMs: 0, frameMs: 0 };
+
+  constructor(canvas: HTMLCanvasElement) {
+    this.gl = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true, premultipliedAlpha: false, powerPreference: 'high-performance' });
+    this.gl.autoClear = false;
+    this.gl.setClearColor(0x000000, 0);
+    this.atlas = new GlyphAtlas();
+    this.textBuilder = new TextBuilder(this.atlas);
+    this.atlasTex = new THREE.CanvasTexture(this.atlas.canvas);
+    this.atlasTex.minFilter = THREE.LinearMipmapLinearFilter;
+    this.atlasTex.anisotropy = 4;
+
+    const pat = patternUniforms();
+    this.shared = {
+      uResolution: { value: new THREE.Vector2(1, 1) },
+      uWidthScale: { value: 1 },
+      uPointSize: { value: 3 },
+      uPattern: { value: pat.data },
+      uPeriod: { value: pat.periods },
+      uLtScale: { value: 1 },
+      uWorldPerPx: { value: 1 },
+      uUseAlpha: { value: 0 },
+      uInvert7: { value: 0 },
+      uHideSolidEdges: { value: 0 },
+    };
+    this.lineMat = this.makeLineMaterial();
+    this.gridMat = this.makeLineMaterial();
+    this.haloMat = this.makeLineMaterial({ extra: 4, override: [0.36, 0.62, 1, 0.6] });
+    this.hoverMat = this.makeLineMaterial({ extra: 2, override: [1, 1, 1, 0.35] });
+    this.ghostMat = this.makeLineMaterial({ alpha: 0.6 });
+    for (const m of [this.haloMat, this.hoverMat, this.ghostMat]) m.depthTest = false;
+    this.textMat = new THREE.RawShaderMaterial({
+      glslVersion: THREE.GLSL3, vertexShader: TEXT_VERTEX, fragmentShader: TEXT_FRAGMENT, transparent: true, depthWrite: false,
+      uniforms: {
+        uAtlas: { value: this.atlasTex }, uCell: { value: new THREE.Vector4(...GLYPH_CELL_EM) },
+        uInvert7: this.shared.uInvert7!, uUseAlpha: this.shared.uUseAlpha!,
+      },
+    });
+    this.hemi.position.set(0, 0, 1); // CAD world is Z-up (three defaults to Y-up)
+    this.scene.add(this.hemi, this.sun, this.sun.target);
+  }
+
+  private makeLineMaterial(o: { extra?: number; override?: [number, number, number, number]; alpha?: number } = {}): THREE.RawShaderMaterial {
+    return new THREE.RawShaderMaterial({
+      glslVersion: THREE.GLSL3, vertexShader: LINE_VERTEX, fragmentShader: LINE_FRAGMENT,
+      transparent: true, depthWrite: false,
+      uniforms: {
+        ...this.shared,
+        uExtraWidth: { value: o.extra ?? 0 },
+        uOverride: { value: new THREE.Vector4(...(o.override ?? [0, 0, 0, 0])) },
+        uAlpha: { value: o.alpha ?? 1 },
+      },
+    });
+  }
+
+  // ─── Document binding ─────────────────────────────────────────────────────
+
+  setDocument(doc: CadDocument): void {
+    this.offDoc?.();
+    this.doc = doc;
+    this.offDoc = doc.subscribe((ops) => this.onOps(ops));
+    this.rechunkAll();
+    this.halo.handles = []; this.halo.dirty = true;
+    this.hoverB.handle = null; this.hoverB.dirty = true;
+    this.ghost.handles = []; this.ghost.m = null; this.ghost.dirty = true;
+  }
+
+  /** Called whenever the renderer has more work queued (progressive builds). */
+  onNeedFrame: () => void = () => {};
+
+  private isVisible(e: CadEntity): boolean { return this.doc!.isVisible(e); }
+
+  private chunkKey(x: number, y: number): string {
+    return `${Math.floor(x / this.cellSize)},${Math.floor(y / this.cellSize)}`;
+  }
+
+  private place(e: CadEntity): void {
+    if (e.type === 'RAY' || e.type === 'XLINE') { this.infinite.add(e.handle); this.inf.key = ''; return; }
+    const b = this.doc!.index.bboxOf(e.handle) ?? entityBBox(e);
+    const key = this.chunkKey((b.minX + b.maxX) / 2, (b.minY + b.maxY) / 2);
+    let c = this.chunks.get(key);
+    if (!c) {
+      const [ix, iy] = key.split(',').map(Number) as [number, number];
+      c = {
+        key, origin: v3((ix + 0.5) * this.cellSize, (iy + 0.5) * this.cellSize, 0), handles: new Set(), dirty: true, urgent: true,
+        lod: 1, segs: 0, box: { minX: Infinity, minY: Infinity, minZ: 0, maxX: -Infinity, maxY: -Infinity, maxZ: 0 }, lines: null, text: null,
+      };
+      this.chunks.set(key, c);
+    }
+    c.handles.add(e.handle);
+    c.dirty = c.urgent = true;
+    this.entityChunk.set(e.handle, c);
+    if (e.type === '3DSOLID') this.dirtySolids.add(e.handle);
+  }
+
+  private unplace(h: Handle): void {
+    if (this.infinite.delete(h)) { this.inf.key = ''; return; }
+    const c = this.entityChunk.get(h);
+    if (c) { c.handles.delete(h); c.dirty = c.urgent = true; this.entityChunk.delete(h); }
+    if (this.solidZ.delete(h) || this.solids.has(h)) this.dirtySolids.add(h);
+  }
+
+  private onOps(ops: readonly DocOp[]): void {
+    this.docVersion++;
+    let all = false;
+    const touched = new Set<Handle>();
+    for (const op of ops) {
+      switch (op.op) {
+        case 'entity.create': this.place(op.entity); touched.add(op.entity.handle); break;
+        case 'entity.delete': this.unplace(op.entity.handle); touched.add(op.entity.handle); break;
+        case 'entity.modify': this.unplace(op.before.handle); this.place(op.after); touched.add(op.after.handle); break;
+        case 'layer.create': case 'layer.modify': case 'layer.delete': all = true; break;
+        case 'sysvar.set':
+          if (op.name === 'ISOLINES') all = true;
+          if (op.name === 'UCSORG' || op.name === 'UCSANG' || op.name === 'GRIDMODE') this.grid.key = '';
+          break;
+      }
+    }
+    if (all) {
+      for (const c of this.chunks.values()) c.dirty = c.urgent = true;
+      for (const h of this.solids.keys()) this.dirtySolids.add(h);
+      this.inf.key = '';
+    }
+    if (all || this.halo.handles.some((h) => touched.has(h))) this.halo.dirty = true;
+    if (this.hoverB.handle && (all || touched.has(this.hoverB.handle))) this.hoverB.dirty = true;
+    if (all || this.ghost.handles.some((h) => touched.has(h))) this.ghost.dirty = true;
+    this.maybeRechunk();
+    this.onNeedFrame();
+  }
+
+  private maybeRechunk(): void {
+    const n = this.doc!.entities.size;
+    if (n < this.rechunkSuppressedUntil) return;
+    let biggest = 0;
+    for (const c of this.chunks.values()) biggest = Math.max(biggest, c.handles.size);
+    if (this.chunks.size > 4000 || (biggest > TARGET_PER_CHUNK * 20 && this.chunks.size < 500)) {
+      this.rechunkAll();
+      this.rechunkSuppressedUntil = n * 2; // avoid thrashing on pathological layouts
+    }
+  }
+
+  private disposeChunk(c: Chunk): void {
+    for (const m of [c.lines, c.text]) if (m) { this.scene.remove(m); m.geometry.dispose(); }
+    c.lines = c.text = null;
+  }
+
+  private rechunkAll(): void {
+    for (const c of this.chunks.values()) this.disposeChunk(c);
+    this.chunks.clear();
+    this.entityChunk.clear();
+    this.infinite.clear();
+    for (const m of this.solids.values()) this.scene.remove(m);
+    this.solids.clear();
+    this.solidZ.clear();
+    this.extCache = null;
+    const doc = this.doc!;
+    const ext = doc.index.extents();
+    const n = doc.entities.size;
+    if (!ext || n <= TARGET_PER_CHUNK * 2) {
+      this.cellSize = ext ? Math.max(ext.maxX - ext.minX, ext.maxY - ext.minY, 1) * 4 : 1e4;
+    } else {
+      const w = Math.max(ext.maxX - ext.minX, 1e-6), h = Math.max(ext.maxY - ext.minY, 1e-6);
+      const area = Math.max(w * h, Math.max(w, h) ** 2 / 64);
+      this.cellSize = Math.max(Math.sqrt(area / (n / TARGET_PER_CHUNK)), 1e-6);
+    }
+    for (const e of doc.entities.values()) this.place(e);
+    this.inf.key = '';
+    this.grid.key = '';
+  }
+
+  // ─── Highlight / hover / ghost ────────────────────────────────────────────
+
+  setHighlight(handles: Handle[]): void {
+    if (handles.length === this.halo.handles.length && handles.every((h, i) => h === this.halo.handles[i])) return;
+    this.halo.handles = handles; this.halo.dirty = true;
+  }
+
+  setHover(h: Handle | null): void {
+    if (h === this.hoverB.handle) return;
+    this.hoverB.handle = h; this.hoverB.dirty = true;
+  }
+
+  /** Transformed preview of entities (MOVE/COPY/ROTATE/SCALE/MIRROR rubber-banding). */
+  setGhost(handles: Handle[], m: Affine2 | null): void {
+    const same = handles.length === this.ghost.handles.length && handles.every((h, i) => h === this.ghost.handles[i]);
+    if (!same) { this.ghost.handles = handles; this.ghost.dirty = true; }
+    this.ghost.m = m;
+  }
+
+  private buildBatch(handles: Iterable<Handle>, lod: number, screenDash: boolean): { data: ReturnType<SegmentBuilder['finish']>; origin: Vec3 } | null {
+    const doc = this.doc!;
+    const es: CadEntity[] = [];
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    for (const h of handles) {
+      const e = doc.entities.get(h);
+      if (!e || !this.isVisible(e)) continue;
+      es.push(e);
+      const b = doc.index.bboxOf(h);
+      if (b && Number.isFinite(b.minX) && Math.abs(b.minX) < 1e11) {
+        minX = Math.min(minX, b.minX); minY = Math.min(minY, b.minY); maxX = Math.max(maxX, b.maxX); maxY = Math.max(maxY, b.maxY);
+      }
+    }
+    if (!es.length) return null;
+    const origin = Number.isFinite(minX) ? v3((minX + maxX) / 2, (minY + maxY) / 2, 0) : v3(0, 0, 0);
+    const b = new SegmentBuilder(origin.x, origin.y, origin.z, 64);
+    const ctx = { layers: doc.layers, lod, isolines: (doc.sysvars.ISOLINES as number) ?? 4 };
+    for (const e of es) {
+      if (e.type === 'RAY' || e.type === 'XLINE') {
+        // Previews of infinite lines: a long finite stand-in around the entity's base.
+        const r = lod * 4000;
+        const l = Math.hypot(e.dir.x, e.dir.y) || 1, dx = e.dir.x / l, dy = e.dir.y / l;
+        b.seg(e.base.x - (e.type === 'XLINE' ? dx * r : 0), e.base.y - (e.type === 'XLINE' ? dy * r : 0), 0, e.base.x + dx * r, e.base.y + dy * r, 0, 0);
+      } else tessellateEntity(e, b, ctx);
+      if (e.type === 'TEXT') {
+        // Selection shows the text's box.
+        const tb = entityBBox(e);
+        b.polyline([tb.minX, tb.minY, 0, tb.maxX, tb.minY, 0, tb.maxX, tb.maxY, 0, tb.minX, tb.maxY, 0], true);
+      }
+    }
+    if (screenDash) for (let i = 0; i < b.count; i++) b.u8[i * U8_STRIDE + 5] = LT_SCREEN_DASH;
+    return { data: b.finish(), origin };
+  }
+
+  private refreshBatch(slot: { mesh: THREE.Mesh | null; origin: Vec3 }, handles: Iterable<Handle>, lod: number, mat: THREE.Material, order: number, dash = false): void {
+    if (slot.mesh) { this.scene.remove(slot.mesh); slot.mesh.geometry.dispose(); slot.mesh = null; }
+    const r = this.buildBatch(handles, lod, dash);
+    if (!r) return;
+    slot.origin = r.origin;
+    slot.mesh = this.addMesh(lineGeometry(r.data), mat, order);
+  }
+
+  private addMesh(g: THREE.BufferGeometry, mat: THREE.Material, order: number): THREE.Mesh {
+    const m = new THREE.Mesh(g, mat);
+    m.frustumCulled = false;
+    m.matrixAutoUpdate = false;
+    m.renderOrder = order;
+    this.scene.add(m);
+    return m;
+  }
+
+  // ─── Chunk building ───────────────────────────────────────────────────────
+
+  private rebuildChunk(c: Chunk, lod: number): void {
+    const doc = this.doc!;
+    const b = this.builder, tb = this.textBuilder;
+    b.reset(c.origin.x, c.origin.y, c.origin.z);
+    tb.reset(c.origin.x, c.origin.y, c.origin.z);
+    const ctx = { layers: doc.layers, lod, isolines: (doc.sysvars.ISOLINES as number) ?? 4 };
+    const box = { minX: Infinity, minY: Infinity, minZ: 0, maxX: -Infinity, maxY: -Infinity, maxZ: 0 };
+    for (const h of c.handles) {
+      const e = doc.entities.get(h);
+      if (!e) continue;
+      const bb = doc.index.bboxOf(h);
+      if (bb) {
+        box.minX = Math.min(box.minX, bb.minX); box.minY = Math.min(box.minY, bb.minY);
+        box.maxX = Math.max(box.maxX, bb.maxX); box.maxY = Math.max(box.maxY, bb.maxY);
+      }
+      if (e.type === '3DSOLID') {
+        const z = entityZRange(e, ctx.isolines);
+        this.solidZ.set(h, z);
+        this.extCache = null;
+        box.minZ = Math.min(box.minZ, z[0]); box.maxZ = Math.max(box.maxZ, z[1]);
+      }
+      if (!this.isVisible(e)) continue;
+      tessellateEntity(e, b, ctx);
+      if (e.type === 'TEXT' && e.height / lod >= 2) tb.add(e, doc.layers);
+    }
+    this.disposeChunk(c);
+    if (b.count) c.lines = this.addMesh(lineGeometry(b.finish()), this.lineMat, ORDER.lines);
+    if (tb.count) c.text = this.addMesh(textGeometry(tb.finish()), this.textMat, ORDER.text);
+    c.box = box;
+    c.segs = b.count;
+    c.lod = lod;
+    c.dirty = c.urgent = false;
+    if (c.handles.size === 0) this.chunks.delete(c.key);
+  }
+
+  private chunkOnScreen(c: Chunk, view: View3): boolean {
+    const b = c.box;
+    if (!(b.minX <= b.maxX)) return false;
+    if (view.isPlan) {
+      const r = view.viewRadius, t = view.target;
+      return b.maxX >= t.x - r && b.minX <= t.x + r && b.maxY >= t.y - r && b.minY <= t.y + r;
+    }
+    let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity, any = false;
+    for (const x of [b.minX, b.maxX]) for (const y of [b.minY, b.maxY]) for (const z of [b.minZ, b.maxZ]) {
+      const s = view.worldToScreen(v3(x, y, z));
+      if (!s.visible) { any = true; x0 = -Infinity; x1 = Infinity; y0 = -Infinity; y1 = Infinity; continue; }
+      any = true;
+      x0 = Math.min(x0, s.x); x1 = Math.max(x1, s.x); y0 = Math.min(y0, s.y); y1 = Math.max(y1, s.y);
+    }
+    return any && x1 >= 0 && x0 <= view.width && y1 >= 0 && y0 <= view.height;
+  }
+
+  /** Rebuild dirty chunks: urgent ones always, the rest within the frame budget. Returns true if work remains. */
+  private buildDirty(view: View3): boolean {
+    const t0 = performance.now();
+    const lod = view.scale;
+    const queue = [...this.chunks.values()].filter((c) => c.dirty);
+    if (!queue.length) return false;
+    queue.sort((a, b) => Number(b.urgent) - Number(a.urgent) || Number(this.chunkOnScreen(b, view)) - Number(this.chunkOnScreen(a, view)));
+    let i = 0;
+    for (; i < queue.length; i++) {
+      const c = queue[i]!;
+      if (!c.urgent && i > 0 && performance.now() - t0 > BUILD_BUDGET_MS) break;
+      // First load of a big drawing: keep frames flowing while chunks stream in.
+      if (c.urgent && i > 0 && performance.now() - t0 > BUILD_BUDGET_MS * 3) break;
+      this.rebuildChunk(c, lod);
+    }
+    this.stats.buildMs = performance.now() - t0;
+    return i < queue.length;
+  }
+
+  /** Idle LOD pass: re-tessellate visible chunks whose curves are now too coarse or too dense. */
+  private checkLod(view: View3): void {
+    const lod = view.scale;
+    for (const c of this.chunks.values()) {
+      if (c.dirty || !this.chunkOnScreen(c, view)) continue;
+      const ratio = c.lod / lod;
+      if (ratio > 2 || (ratio < 0.25 && c.segs > 2000)) c.dirty = true;
+    }
+  }
+
+  // ─── Solids (faces) ───────────────────────────────────────────────────────
+
+  private faceMaterial(mode: FaceMode, rgb: [number, number, number], aci7: boolean): THREE.Material {
+    const key = `${mode}:${rgb.join(',')}:${aci7}`;
+    let m = this.faceMats.get(key);
+    if (m) return m;
+    const color = new THREE.Color().setRGB(...(aci7 ? [0.86, 0.87, 0.89] as [number, number, number] : rgb.map((v) => v / 255) as [number, number, number]), THREE.SRGBColorSpace);
+    const common = { polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 2, side: THREE.FrontSide };
+    switch (mode) {
+      case 'depth': m = new THREE.MeshBasicMaterial({ ...common, colorWrite: false }); break;
+      case 'phong': m = new THREE.MeshPhongMaterial({ ...common, color, shininess: 40, specular: 0x222222 }); break;
+      case 'gooch': m = new THREE.MeshLambertMaterial({ ...common, color: color.clone().lerp(new THREE.Color(0xffffff), 0.15) }); break;
+      case 'pbr': m = new THREE.MeshStandardMaterial({ ...common, color, roughness: 0.45, metalness: 0.15 }); break;
+      case 'xray': m = new THREE.MeshLambertMaterial({ ...common, color, transparent: true, opacity: 0.45, depthWrite: false, side: THREE.DoubleSide }); break;
+      default: m = new THREE.MeshBasicMaterial({ visible: false });
+    }
+    this.faceMats.set(key, m);
+    return m;
+  }
+
+  private faceGeometry(shape: SolidShape): THREE.BufferGeometry {
+    const key = JSON.stringify(shape);
+    let g = this.faceGeoms.get(key);
+    if (g) return g;
+    const m = solidMesh(shape, { segments: 48, isolines: 0 });
+    g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(m.positions, 3));
+    g.setAttribute('normal', new THREE.Float32BufferAttribute(m.normals, 3));
+    g.setIndex(m.indices);
+    if (this.faceGeoms.size > 2000) { for (const old of this.faceGeoms.values()) old.dispose(); this.faceGeoms.clear(); }
+    this.faceGeoms.set(key, g);
+    return g;
+  }
+
+  private silhouetteMaterial(rgb: [number, number, number], aci7: boolean): THREE.Material {
+    const key = `sil:${rgb.join(',')}:${aci7}`;
+    let m = this.faceMats.get(key);
+    if (m) return m;
+    const color = aci7 ? new THREE.Color(1, 1, 1) : new THREE.Color().setRGB(rgb[0] / 255, rgb[1] / 255, rgb[2] / 255, THREE.SRGBColorSpace);
+    m = new THREE.ShaderMaterial({
+      vertexShader: SILHOUETTE_VERTEX, fragmentShader: SILHOUETTE_FRAGMENT, side: THREE.BackSide,
+      uniforms: { uResolution: this.shared.uResolution!, uWidth: { value: 1.25 }, uColor: { value: color } },
+    });
+    this.faceMats.set(key, m);
+    return m;
+  }
+
+  private syncSolids(mode: FaceMode, silhouettes: boolean): void {
+    const doc = this.doc!;
+    const modeKey = `${mode}|${silhouettes}`;
+    if (modeKey !== this.faceMode) {
+      this.faceMode = modeKey;
+      for (const m of this.solids.values()) this.scene.remove(m);
+      this.solids.clear();
+      if (mode !== 'none') for (const e of doc.entities.values()) if (e.type === '3DSOLID') this.dirtySolids.add(e.handle);
+    }
+    if (mode === 'none') { this.dirtySolids.clear(); return; }
+    for (const h of this.dirtySolids) {
+      const old = this.solids.get(h);
+      if (old) { this.scene.remove(old); this.solids.delete(h); }
+      const e = doc.entities.get(h);
+      if (!e || e.type !== '3DSOLID' || !this.isVisible(e)) continue;
+      const c = effectiveColor(e, doc.layers);
+      const mesh = this.addMesh(this.faceGeometry(e.shape), this.faceMaterial(mode, colorRgb(c), isAci7(c)), ORDER.faces);
+      mesh.userData.solid = e;
+      if (silhouettes && e.shape.kind !== 'BOX' && e.shape.kind !== 'WEDGE' && e.shape.kind !== 'PYRAMID') {
+        const hull = new THREE.Mesh(mesh.geometry, this.silhouetteMaterial(colorRgb(c), isAci7(c)));
+        hull.matrixAutoUpdate = false;
+        hull.frustumCulled = false;
+        hull.renderOrder = ORDER.faces + 0.5;
+        mesh.add(hull);
+      }
+      this.solids.set(h, mesh);
+    }
+    this.dirtySolids.clear();
+  }
+
+  // ─── Dynamic batches ──────────────────────────────────────────────────────
+
+  private buildGrid(view: View3, ucs: Ucs, depth: boolean): void {
+    const key = `${this.viewKey}|${ucs.origin.x},${ucs.origin.y},${ucs.angle}|${depth}`;
+    if (key === this.grid.key && this.grid.mesh) return;
+    this.grid.key = key;
+    if (this.grid.mesh) { this.scene.remove(this.grid.mesh); this.grid.mesh.geometry.dispose(); this.grid.mesh = null; }
+    const scale = view.scale;
+    let step = 10 ** Math.ceil(Math.log10(scale * 10));
+    if (step / scale > 50) step /= 5;
+    // Visible region in UCS coordinates.
+    let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+    if (view.isPlan) {
+      for (const [sx, sy] of [[0, 0], [view.width, 0], [0, view.height], [view.width, view.height]] as const) {
+        const u = worldToUcs(ucs, view.screenToPlane(sx, sy));
+        x0 = Math.min(x0, u.x); x1 = Math.max(x1, u.x); y0 = Math.min(y0, u.y); y1 = Math.max(y1, u.y);
+      }
+    } else {
+      const c = worldToUcs(ucs, { x: view.target.x, y: view.target.y });
+      const r = view.viewRadius * 2.5;
+      x0 = c.x - r; x1 = c.x + r; y0 = c.y - r; y1 = c.y + r;
+    }
+    while ((x1 - x0) / step > 400 || (y1 - y0) / step > 400) step *= 5;
+    const o = view.target;
+    const b = new SegmentBuilder(o.x, o.y, 0, 512);
+    b.w = 10; b.lt = 0; b.flags = 0;
+    const line = (a: Vec2, c: Vec2) => { const p = ucsToWorld(ucs, a), q = ucsToWorld(ucs, c); b.seg(p.x, p.y, 0, q.x, q.y, 0, 0); };
+    for (const major of [false, true]) {
+      const s = major ? step * 5 : step;
+      [b.r, b.g, b.b, b.a] = major ? [120, 135, 150, 56] : [120, 135, 150, 26];
+      for (let x = Math.ceil(x0 / s) * s; x <= x1; x += s) {
+        if (!major && Math.abs(Math.round(x / step) % 5) === 0) continue;
+        if (Math.abs(x) < step * 1e-6) continue;
+        line({ x, y: y0 }, { x, y: y1 });
+      }
+      for (let y = Math.ceil(y0 / s) * s; y <= y1; y += s) {
+        if (!major && Math.abs(Math.round(y / step) % 5) === 0) continue;
+        if (Math.abs(y) < step * 1e-6) continue;
+        line({ x: x0, y }, { x: x1, y });
+      }
+    }
+    // Axes through the UCS origin (X red, Y green), like AutoCAD's grid axis lines.
+    [b.r, b.g, b.b, b.a] = [220, 80, 80, 150];
+    if (y0 <= 0 && y1 >= 0) line({ x: Math.max(0, x0), y: 0 }, { x: Math.max(0, x1), y: 0 });
+    [b.r, b.g, b.b, b.a] = [80, 200, 110, 150];
+    if (x0 <= 0 && x1 >= 0) line({ x: 0, y: Math.max(0, y0) }, { x: 0, y: Math.max(0, y1) });
+    this.grid.mesh = this.addMesh(lineGeometry(b.finish()), this.gridMat, ORDER.grid);
+    this.grid.mesh.userData.origin = v3(o.x, o.y, 0);
+  }
+
+  /** RAY / XLINE clipped to a sphere around the view each time the view changes. */
+  private buildInfinite(view: View3): void {
+    const key = `${this.viewKey}|${this.docVersion}`;
+    if (key === this.inf.key) return;
+    this.inf.key = key;
+    if (this.inf.mesh) { this.scene.remove(this.inf.mesh); this.inf.mesh.geometry.dispose(); this.inf.mesh = null; }
+    if (!this.infinite.size) return;
+    const doc = this.doc!, t = view.target;
+    const R = view.viewRadius * 4 + Math.abs(t.z);
+    const b = new SegmentBuilder(t.x, t.y, 0, 64);
+    for (const h of this.infinite) {
+      const e = doc.entities.get(h);
+      if (!e || (e.type !== 'RAY' && e.type !== 'XLINE') || !this.isVisible(e)) continue;
+      tessellateEntity(e, b, { layers: doc.layers, lod: 1, isolines: 0 }); // loads style only
+      const l = Math.hypot(e.dir.x, e.dir.y) || 1, dx = e.dir.x / l, dy = e.dir.y / l;
+      const tc = (t.x - e.base.x) * dx + (t.y - e.base.y) * dy;
+      let a = tc - R;
+      const c = tc + R;
+      if (e.type === 'RAY') { if (c <= 0) continue; a = Math.max(a, 0); }
+      // Distance origin at the base point keeps linetype dashes anchored while panning.
+      b.seg(e.base.x + dx * a, e.base.y + dy * a, 0, e.base.x + dx * c, e.base.y + dy * c, 0, a);
+    }
+    if (b.count) this.inf.mesh = this.addMesh(lineGeometry(b.finish()), this.lineMat, ORDER.lines);
+    if (this.inf.mesh) this.inf.mesh.userData.origin = v3(t.x, t.y, 0);
+  }
+
+  // ─── Frame ────────────────────────────────────────────────────────────────
+
+  setSize(w: number, h: number, dpr: number): void {
+    this.width = w; this.height = h;
+    this.gl.setPixelRatio(dpr);
+    this.gl.setSize(w, h, false);
+  }
+
+  /** Scene radius around the view target (for camera near/far). */
+  private sceneRadius(view: View3): number {
+    const ext = this.extents3();
+    let r = view.viewRadius * 3;
+    if (ext) {
+      for (const x of [ext.min.x, ext.max.x]) for (const y of [ext.min.y, ext.max.y]) for (const z of [ext.min.z, ext.max.z]) {
+        r = Math.max(r, Math.hypot(x - view.target.x, y - view.target.y, z - view.target.z));
+      }
+    }
+    return r;
+  }
+
+  private setupCamera(view: View3, w: number, h: number): THREE.Camera {
+    const R = this.sceneRadius(view);
+    const b = view.back;
+    if (view.perspective) {
+      const D = view.eyeDistance;
+      const cam = this.persp;
+      cam.fov = (view.fov * 180) / Math.PI;
+      cam.aspect = w / Math.max(h, 1);
+      cam.near = Math.max(D * 1e-3, D - R);
+      cam.far = D + R + D;
+      cam.position.set(b.x * D, b.y * D, b.z * D);
+      cam.quaternion.set(view.q.x, view.q.y, view.q.z, view.q.w);
+      cam.updateProjectionMatrix();
+      cam.updateMatrixWorld(true);
+      return cam;
+    }
+    const cam = this.ortho;
+    const hw = (w / 2) * view.scale, hh = (h / 2) * view.scale;
+    cam.left = -hw; cam.right = hw; cam.top = hh; cam.bottom = -hh;
+    const D = R * 2;
+    cam.near = D - R * 1.5;
+    cam.far = D + R * 1.5;
+    cam.position.set(b.x * D, b.y * D, b.z * D);
+    cam.quaternion.set(view.q.x, view.q.y, view.q.z, view.q.w);
+    cam.updateProjectionMatrix();
+    cam.updateMatrixWorld(true);
+    return cam;
+  }
+
+  private place3(m: THREE.Object3D, origin: Vec3, target: Vec3): void {
+    m.matrix.makeTranslation(origin.x - target.x, origin.y - target.y, origin.z - target.z);
+    m.matrixWorldNeedsUpdate = true;
+  }
+
+  /** Draw a frame. Returns true when more work is queued (call again next frame). */
+  render(p: FrameParams): boolean {
+    if (!this.doc) return false;
+    const t0 = performance.now();
+    const view = p.layout ? p.layout.modelView : p.view;
+    const st = STYLES[p.layout ? '2dwireframe' : p.style];
+    const q = view.q;
+    const key = `${view.target.x},${view.target.y},${view.target.z},${q.x},${q.y},${q.z},${q.w},${view.scale},${view.width},${view.height},${view.perspective}`;
+    if (key !== this.viewKey) { this.viewKey = key; this.viewChangedAt = t0; this.lodCheckPending = true; }
+    if (this.lodCheckPending && t0 - this.viewChangedAt > 150) { this.lodCheckPending = false; this.checkLod(view); }
+
+    let pending = this.buildDirty(view);
+    this.syncSolids(st.faces, st.silhouettes);
+    if (this.atlas.version !== this.atlasVersion) { this.atlasVersion = this.atlas.version; this.atlasTex.needsUpdate = true; }
+
+    const lod = view.scale;
+    if (this.halo.dirty) { this.halo.dirty = false; this.refreshBatch(this.halo, this.halo.handles, lod, this.haloMat, ORDER.halo); }
+    if (this.hoverB.dirty) { this.hoverB.dirty = false; this.refreshBatch(this.hoverB, this.hoverB.handle ? [this.hoverB.handle] : [], lod, this.hoverMat, ORDER.hover); }
+    if (this.ghost.dirty) { this.ghost.dirty = false; this.refreshBatch(this.ghost, this.ghost.handles, lod, this.ghostMat, ORDER.ghost); }
+
+    // Uniforms
+    const s = this.shared;
+    s.uWidthScale!.value = p.lwDisplay && st.lineweights ? 1 : 0;
+    s.uUseAlpha!.value = p.transparency ? 1 : 0;
+    s.uLtScale!.value = (this.doc.sysvars.LTSCALE as number) || 1;
+    s.uWorldPerPx!.value = view.scale;
+    s.uHideSolidEdges!.value = st.solidEdges ? 0 : 1;
+    s.uInvert7!.value = p.layout ? 1 : 0;
+    for (const m of [this.lineMat, this.gridMat, this.textMat]) m.depthTest = st.depth;
+
+    // Lights follow the camera (key light from the upper left, like a viewer's headlamp).
+    const r = view.right, u = view.up, b = view.back;
+    this.sun.position.set(b.x * 2 + u.x * 1.5 - r.x, b.y * 2 + u.y * 1.5 - r.y, b.z * 2 + u.z * 1.5 - r.z);
+    this.sun.target.position.set(0, 0, 0);
+    this.sun.updateMatrixWorld(); this.sun.target.updateMatrixWorld();
+    const gooch = st.faces === 'gooch';
+    this.hemi.color.set(gooch ? 0xfff0d0 : 0xffffff);
+    this.hemi.groundColor.set(gooch ? 0x56688a : 0x555555);
+    this.hemi.intensity = gooch ? 1.6 : st.faces === 'pbr' ? 1.1 : 1.0;
+    this.sun.intensity = gooch ? 1.2 : 2.2;
+
+    // Place everything relative to the view target (floating origin) and cull.
+    let visible = 0, segs = 0, glyphs = 0;
+    for (const c of this.chunks.values()) {
+      const on = this.chunkOnScreen(c, view);
+      for (const m of [c.lines, c.text]) {
+        if (!m) continue;
+        m.visible = on;
+        if (on) this.place3(m, c.origin, view.target);
+      }
+      if (on) { visible++; segs += c.segs; glyphs += c.text ? (c.text.geometry as THREE.InstancedBufferGeometry).instanceCount : 0; }
+    }
+    for (const [, mesh] of this.solids) {
+      const e = mesh.userData.solid as SolidEntity;
+      const t = view.target;
+      mesh.matrix.fromArray(e.matrix).premultiply(new THREE.Matrix4().makeTranslation(-t.x, -t.y, -t.z));
+      mesh.matrixWorldNeedsUpdate = true;
+    }
+
+    const showGrid = p.grid && !p.layout;
+    if (showGrid) this.buildGrid(view, p.ucs, st.depth);
+    if (this.grid.mesh) {
+      this.grid.mesh.visible = showGrid;
+      if (showGrid) this.place3(this.grid.mesh, this.grid.mesh.userData.origin as Vec3, view.target);
+    }
+    this.buildInfinite(view);
+    if (this.inf.mesh) this.place3(this.inf.mesh, this.inf.mesh.userData.origin as Vec3, view.target);
+
+    for (const slot of [this.halo, this.hoverB] as { mesh: THREE.Mesh | null; origin: Vec3 }[]) {
+      if (!slot.mesh) continue;
+      slot.mesh.visible = !p.layout;
+      this.place3(slot.mesh, slot.origin, view.target);
+    }
+    if (this.ghost.mesh) {
+      const g = this.ghost;
+      g.mesh!.visible = !!g.m && !p.layout;
+      if (g.m) {
+        const t = view.target, o = g.origin;
+        g.mesh!.matrix.fromArray(mat4FromAffine2(g.m, 1))
+          .premultiply(new THREE.Matrix4().makeTranslation(-t.x, -t.y, -t.z))
+          .multiply(new THREE.Matrix4().makeTranslation(o.x, o.y, o.z));
+        g.mesh!.matrixWorldNeedsUpdate = true;
+      }
+    }
+
+    this.stats.chunks = this.chunks.size;
+    this.stats.visibleChunks = visible;
+    this.stats.segments = segs;
+    this.stats.glyphs = glyphs;
+
+    const gl = this.gl;
+    const W = this.width, H = this.height;
+    gl.setScissorTest(false);
+    gl.setViewport(0, 0, W, H);
+    if (p.layout) {
+      const L = p.layout;
+      const fill = (rect: Rect, color: number) => {
+        gl.setScissorTest(true);
+        gl.setScissor(rect.x, H - rect.y - rect.h, rect.w, rect.h);
+        gl.setClearColor(color, 1);
+        gl.clear(true, true, false);
+      };
+      gl.setClearColor(0x3a4048, 1);
+      gl.clear(true, true, false);
+      fill(L.shadow, 0x1d2126);
+      fill(L.paper, 0xffffff);
+      const vp = L.viewport;
+      gl.setScissor(vp.x, H - vp.y - vp.h, vp.w, vp.h);
+      gl.setViewport(vp.x, H - vp.y - vp.h, vp.w, vp.h);
+      s.uResolution!.value.set(vp.w, vp.h);
+      gl.render(this.scene, this.setupCamera(view, vp.w, vp.h));
+      gl.setScissorTest(false);
+      gl.setClearColor(0x000000, 0);
+    } else {
+      gl.setClearColor(0x000000, 0);
+      gl.clear(true, true, false);
+      s.uResolution!.value.set(W, H);
+      gl.render(this.scene, this.setupCamera(view, W, H));
+    }
+    this.stats.frameMs = performance.now() - t0;
+    pending ||= this.lodCheckPending || [...this.chunks.values()].some((c) => c.dirty);
+    return pending;
+  }
+
+  // ─── Queries for 3D views ─────────────────────────────────────────────────
+
+  /** World extents including solids' Z range (Zoom Extents in 3D). */
+  extents3(): { min: Vec3; max: Vec3 } | null {
+    // The index scan is O(N); the camera needs extents every frame, so cache per document change.
+    if (this.extCache && this.extCache.version === this.docVersion && this.extCache.doc === this.doc) return this.extCache.value;
+    const value = this.computeExtents3();
+    this.extCache = { version: this.docVersion, doc: this.doc, value };
+    return value;
+  }
+
+  private extCache: { version: number; doc: CadDocument | null; value: { min: Vec3; max: Vec3 } | null } | null = null;
+
+  private computeExtents3(): { min: Vec3; max: Vec3 } | null {
+    const ext = this.doc?.index.extents();
+    if (!ext) return null;
+    let z0 = 0, z1 = 0;
+    for (const [, [a, b]] of this.solidZ) { z0 = Math.min(z0, a); z1 = Math.max(z1, b); }
+    return { min: v3(ext.minX, ext.minY, z0), max: v3(ext.maxX, ext.maxY, z1) };
+  }
+
+  /** Projected screen box of an entity (null when behind the eye). */
+  private screenBox(view: View3, h: Handle): { x0: number; y0: number; x1: number; y1: number } | null {
+    const b = this.doc!.index.bboxOf(h);
+    if (!b) return null;
+    const [z0, z1] = this.solidZ.get(h) ?? [0, 0];
+    let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+    for (const x of [b.minX, b.maxX]) for (const y of [b.minY, b.maxY]) for (const z of [z0, z1]) {
+      const s = view.worldToScreen(v3(x, y, z));
+      if (!s.visible) return null;
+      x0 = Math.min(x0, s.x); x1 = Math.max(x1, s.x); y0 = Math.min(y0, s.y); y1 = Math.max(y1, s.y);
+    }
+    return { x0, y0, x1, y1 };
+  }
+
+  /** Screen-space segments of an entity (tessellated at the current zoom). */
+  private screenSegments(view: View3, e: CadEntity, cb: (ax: number, ay: number, bx: number, by: number) => boolean | void): void {
+    const b = new SegmentBuilder(0, 0, 0, 64);
+    if (e.type === 'RAY' || e.type === 'XLINE') {
+      const r = view.viewRadius * 4, l = Math.hypot(e.dir.x, e.dir.y) || 1;
+      const t = view.target, dx = e.dir.x / l, dy = e.dir.y / l;
+      const tc = (t.x - e.base.x) * dx + (t.y - e.base.y) * dy;
+      const a = e.type === 'RAY' ? Math.max(0, tc - r) : tc - r;
+      b.seg(e.base.x + dx * a, e.base.y + dy * a, 0, e.base.x + dx * (tc + r), e.base.y + dy * (tc + r), 0, 0);
+    } else {
+      tessellateEntity(e, b, { layers: this.doc!.layers, lod: view.scale, isolines: (this.doc!.sysvars.ISOLINES as number) ?? 4 });
+      if (e.type === 'TEXT') {
+        const tb = entityBBox(e);
+        b.polyline([tb.minX, tb.minY, 0, tb.maxX, tb.minY, 0, tb.maxX, tb.maxY, 0, tb.minX, tb.maxY, 0], true);
+      }
+    }
+    const f = b.f32;
+    for (let i = 0; i < b.count; i++) {
+      const k = i * F32_STRIDE;
+      const a = view.worldToScreen(v3(f[k]!, f[k + 1]!, f[k + 2]!)), c = view.worldToScreen(v3(f[k + 3]!, f[k + 4]!, f[k + 5]!));
+      if (!a.visible || !c.visible) continue;
+      if (cb(a.x, a.y, c.x, c.y)) return;
+    }
+  }
+
+  private candidates(view: View3, filter: (e: CadEntity) => boolean): CadEntity[] {
+    const doc = this.doc!;
+    const out: CadEntity[] = [];
+    for (const c of this.chunks.values()) {
+      if (!this.chunkOnScreen(c, view)) continue;
+      for (const h of c.handles) { const e = doc.entities.get(h); if (e && filter(e)) out.push(e); }
+    }
+    for (const h of this.infinite) { const e = doc.entities.get(h); if (e && filter(e)) out.push(e); }
+    return out;
+  }
+
+  /** Nearest entity within `tolPx` of a screen point (3D views; plan views use the R-tree). */
+  pick(view: View3, sx: number, sy: number, tolPx: number, filter: (e: CadEntity) => boolean): Handle | null {
+    let best: Handle | null = null, bestD = tolPx;
+    for (const e of this.candidates(view, filter)) {
+      if (e.type !== 'RAY' && e.type !== 'XLINE') {
+        const sb = this.screenBox(view, e.handle);
+        if (!sb || sx < sb.x0 - tolPx || sx > sb.x1 + tolPx || sy < sb.y0 - tolPx || sy > sb.y1 + tolPx) continue;
+      }
+      this.screenSegments(view, e, (ax, ay, bx, by) => {
+        const d = distToSeg(sx, sy, ax, ay, bx, by);
+        if (d <= bestD) { bestD = d; best = e.handle; }
+      });
+    }
+    return best;
+  }
+
+  /** Window (fully inside) / crossing (touching) selection in screen space. */
+  windowSelect(view: View3, r: { x0: number; y0: number; x1: number; y1: number }, crossing: boolean, filter: (e: CadEntity) => boolean): Handle[] {
+    const out: Handle[] = [];
+    for (const e of this.candidates(view, filter)) {
+      const infinite = e.type === 'RAY' || e.type === 'XLINE';
+      const sb = infinite ? null : this.screenBox(view, e.handle);
+      if (!infinite && !sb) continue;
+      if (sb && sb.x0 >= r.x0 && sb.x1 <= r.x1 && sb.y0 >= r.y0 && sb.y1 <= r.y1) { out.push(e.handle); continue; }
+      if (!crossing || (sb && (sb.x1 < r.x0 || sb.x0 > r.x1 || sb.y1 < r.y0 || sb.y0 > r.y1))) continue;
+      let hit = false;
+      this.screenSegments(view, e, (ax, ay, bx, by) => (hit = segHitsRect(ax, ay, bx, by, r)));
+      if (hit) out.push(e.handle);
+    }
+    return out;
+  }
+
+  dispose(): void {
+    this.offDoc?.();
+    for (const c of this.chunks.values()) this.disposeChunk(c);
+    for (const g of this.faceGeoms.values()) g.dispose();
+    for (const m of this.faceMats.values()) m.dispose();
+    for (const m of [this.lineMat, this.gridMat, this.haloMat, this.hoverMat, this.ghostMat, this.textMat]) m.dispose();
+    this.atlasTex.dispose();
+    this.gl.dispose();
+  }
+}
+
+const distToSeg = (px: number, py: number, ax: number, ay: number, bx: number, by: number): number => {
+  const dx = bx - ax, dy = by - ay, l2 = dx * dx + dy * dy;
+  const t = l2 > 0 ? Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / l2)) : 0;
+  return Math.hypot(px - (ax + dx * t), py - (ay + dy * t));
+};
+
+/** Liang–Barsky: does segment AB touch the rectangle? */
+export const segHitsRect = (ax: number, ay: number, bx: number, by: number, r: { x0: number; y0: number; x1: number; y1: number }): boolean => {
+  let t0 = 0, t1 = 1;
+  const dx = bx - ax, dy = by - ay;
+  const clip = (p: number, q: number) => {
+    if (Math.abs(p) < 1e-12) return q >= 0;
+    const t = q / p;
+    if (p < 0) { if (t > t1) return false; if (t > t0) t0 = t; } else { if (t < t0) return false; if (t < t1) t1 = t; }
+    return true;
+  };
+  return clip(-dx, ax - r.x0) && clip(dx, r.x1 - ax) && clip(-dy, ay - r.y0) && clip(dy, r.y1 - ay) && t0 <= t1;
+};
+
+export type { BBox };

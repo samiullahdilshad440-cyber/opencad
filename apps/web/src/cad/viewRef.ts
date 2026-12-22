@@ -1,0 +1,67 @@
+import type { StandardView, VisualStyleName } from '@opencad/cad-core';
+import { VISUAL_STYLE_LABELS } from '@opencad/cad-core';
+import { host, useUi } from '../state/store';
+import { setTitleGetter, ViewController } from './ViewController';
+
+/**
+ * The single ViewController instance. It reads chrome settings straight from
+ * the store each frame (getState — no React subscription in the hot path).
+ */
+export const view = new ViewController({
+  getSelection: () => useUi.getState().selection,
+  onSelectionChange: (h) => useUi.getState().setSelection(h),
+  getSettings: () => {
+    const s = useUi.getState();
+    return {
+      osnap: s.toggles.OSNAP, otrack: s.toggles.OTRACK, dyn: s.toggles.DYNMODE, lwDisplay: s.toggles.LWDISPLAY,
+      transparency: s.toggles.TRANSPARENCY, layout: s.layout, visualStyle: s.visualStyle,
+    };
+  },
+  onViewInfo: ({ viewName, perspective }) => useUi.setState({ viewName, perspective }),
+});
+setTitleGetter(() => useUi.getState().fileName.replace(/\.ocad$/, ''));
+
+// Bind to the current session and re-bind whenever a drawing is created/opened.
+view.setSession(useUi.getState().doc, useUi.getState().engine);
+useUi.subscribe((s, prev) => {
+  if (s.doc !== prev.doc) view.setSession(s.doc, s.engine);
+  if (s.selection !== prev.selection || s.toggles !== prev.toggles || s.layout !== prev.layout || s.visualStyle !== prev.visualStyle) view.requestFrame();
+});
+
+export const setVisualStyle = (style: VisualStyleName) => {
+  useUi.setState({ visualStyle: style });
+  view.requestFrame();
+};
+
+// View commands from the command line (ZOOM, PAN, REGEN, VSCURRENT, -VIEW, 3DORBIT, PERSPECTIVE, PLAN).
+host.view = (a) => {
+  switch (a.type) {
+    case 'pan': view.startPanMode(); break;
+    case 'regen': view.requestFrame(); break;
+    case 'visualStyle': setVisualStyle(a.style); break;
+    case 'view': view.setStandardView(a.name); break;
+    case 'orbit': view.startOrbitMode(a.free); break;
+    case 'perspective': view.setPerspective(a.on); break;
+    case 'plan': view.planView(); break;
+    case 'zoom': {
+      const m = a.mode.toLowerCase();
+      if (m.startsWith('e') || m.startsWith('a')) view.zoomExtents();
+      else if (m.startsWith('p')) view.zoomPrevious();
+      else if (m.startsWith('i')) view.zoomBy(2);
+      else if (m.startsWith('o')) view.zoomBy(0.5);
+      else useUi.getState().engine.print('Use the mouse wheel to zoom; double-click the wheel for Extents.');
+    }
+  }
+};
+host.viewState = () => ({ visualStyle: useUi.getState().visualStyle, perspective: view.view.perspective });
+
+export const viewActions = {
+  zoomExtents: () => view.zoomExtents(),
+  zoomPrevious: () => view.zoomPrevious(),
+  setView: (name: StandardView) => view.setStandardView(name),
+  setVisualStyle,
+  setPerspective: (on: boolean) => view.setPerspective(on),
+  home: () => view.home(),
+};
+
+export { VISUAL_STYLE_LABELS };

@@ -1,0 +1,129 @@
+import type { Workspace } from '../../state/store';
+
+/**
+ * Ribbon layout as data. Tab, panel and tool grouping follows the standard
+ * Drafting & Annotation / 3D Modeling workspaces so tutorial directions
+ * ("Home tab → Modify panel → Trim") land in the same place.
+ */
+export interface RibbonTool { cmd: string; label: string; icon: string; size?: 'large' | 'small'; tip?: string }
+export type RibbonPanel =
+  | { title: string; tools: RibbonTool[] }
+  | { title: string; custom: 'layers' | 'properties' | 'view' };
+export interface RibbonTab { name: string; panels: RibbonPanel[] }
+
+const T = (cmd: string, label: string, icon: string, size: 'large' | 'small' = 'small', tip?: string): RibbonTool => ({ cmd, label, icon, size, ...(tip && { tip }) });
+
+const DRAW_2D: RibbonPanel = {
+  title: 'Draw',
+  tools: [
+    T('LINE', 'Line', 'line', 'large', 'Creates straight line segments (L)'),
+    T('PLINE', 'Polyline', 'polyline', 'large', 'Creates a 2D polyline (PL)'),
+    T('CIRCLE', 'Circle', 'circle', 'large', 'Creates a circle (C)'),
+    T('ARC', 'Arc', 'arc', 'large', 'Creates an arc (A)'),
+    T('RECTANG', 'Rectangle', 'rectangle', 'small', 'REC'),
+    T('POLYGON', 'Polygon', 'polygon', 'small', 'POL'),
+    T('ELLIPSE', 'Ellipse', 'ellipse', 'small', 'EL'),
+    T('HATCH', 'Hatch', 'hatch', 'small', 'H'),
+    T('XLINE', 'Construction Line', 'xline', 'small', 'XL'),
+    T('POINT', 'Point', 'point', 'small', 'PO'),
+  ],
+};
+
+const MODIFY: RibbonPanel = {
+  title: 'Modify',
+  tools: [
+    T('MOVE', 'Move', 'move', 'small', 'M'), T('ROTATE', 'Rotate', 'rotate', 'small', 'RO'), T('TRIM', 'Trim', 'trim', 'small', 'TR'),
+    T('COPY', 'Copy', 'copy', 'small', 'CO'), T('MIRROR', 'Mirror', 'mirror', 'small', 'MI'), T('FILLET', 'Fillet', 'fillet', 'small', 'F'),
+    T('STRETCH', 'Stretch', 'stretch', 'small', 'S'), T('SCALE', 'Scale', 'scale', 'small', 'SC'), T('ARRAY', 'Array', 'array', 'small', 'AR'),
+    T('ERASE', 'Erase', 'erase', 'small', 'E'), T('EXPLODE', 'Explode', 'explode', 'small', 'X'), T('OFFSET', 'Offset', 'offset', 'small', 'O'),
+    T('EXTEND', 'Extend', 'extend', 'small', 'EX'), T('CHAMFER', 'Chamfer', 'chamfer', 'small', 'CHA'), T('JOIN', 'Join', 'join', 'small', 'J'),
+  ],
+};
+
+const ANNOTATION: RibbonPanel = {
+  title: 'Annotation',
+  tools: [
+    T('MTEXT', 'Text', 'mtext', 'large', 'Multiline text (T)'),
+    T('DIMLINEAR', 'Dimension', 'dimlinear', 'large', 'Linear dimension (DLI)'),
+    T('MLEADER', 'Leader', 'leader', 'small', 'MLD'),
+    T('TABLE', 'Table', 'table', 'small'),
+  ],
+};
+
+const BLOCK: RibbonPanel = { title: 'Block', tools: [T('INSERT', 'Insert', 'insert', 'large', 'I'), T('BLOCK', 'Create', 'block', 'small', 'B'), T('BEDIT', 'Edit', 'bedit', 'small', 'BE')] };
+const UTIL: RibbonPanel = { title: 'Utilities', tools: [T('MEASUREGEOM', 'Measure', 'measure', 'large', 'MEA'), T('DIST', 'Distance', 'dist', 'small', 'DI'), T('AREA', 'Area', 'area', 'small', 'AA'), T('ID', 'ID Point', 'point', 'small')] };
+const CLIP: RibbonPanel = { title: 'Clipboard', tools: [T('PASTECLIP', 'Paste', 'insert', 'large'), T('COPYCLIP', 'Copy Clip', 'copy', 'small')] };
+const VIEW_NAV: RibbonPanel = { title: 'Navigate', tools: [T('ZOOM', 'Zoom', 'zoomWin', 'large'), T('PAN', 'Pan', 'pan', 'small'), T('3DORBIT', 'Orbit', 'orbit', 'small', '3DO')] };
+
+const DRAFTING: RibbonTab[] = [
+  { name: 'Home', panels: [DRAW_2D, MODIFY, ANNOTATION, { title: 'Layers', custom: 'layers' }, BLOCK, { title: 'Properties', custom: 'properties' }, UTIL, CLIP, { title: 'View', custom: 'view' }] },
+  { name: 'Insert', panels: [
+    { title: 'Block', tools: [T('INSERT', 'Insert', 'insert', 'large'), T('BLOCK', 'Create Block', 'block', 'large'), T('BEDIT', 'Block Editor', 'bedit', 'small')] },
+    { title: 'Reference', tools: [T('XREF', 'Attach', 'import', 'large'), T('XREF', 'Clip', 'boundary', 'small')] },
+    { title: 'Import', tools: [T('DXFIN', 'Import DXF', 'import', 'large'), T('OPEN', 'PDF Import', 'import', 'small')] },
+  ] },
+  { name: 'Annotate', panels: [
+    { title: 'Text', tools: [T('MTEXT', 'Multiline Text', 'mtext', 'large'), T('TEXT', 'Single Line', 'text', 'small'), T('STYLE', 'Text Style', 'text', 'small')] },
+    { title: 'Dimensions', tools: [T('DIMLINEAR', 'Linear', 'dimlinear', 'large'), T('DIMALIGNED', 'Aligned', 'dimaligned', 'small'), T('DIMANGULAR', 'Angular', 'dimaligned', 'small'), T('DIMRADIUS', 'Radius', 'dimradius', 'small'), T('DIMDIAMETER', 'Diameter', 'dimradius', 'small'), T('DIMORDINATE', 'Ordinate', 'dimlinear', 'small'), T('DIMSTYLE', 'Dim Style', 'dimlinear', 'small')] },
+    { title: 'Leaders', tools: [T('MLEADER', 'Multileader', 'leader', 'large'), T('QLEADER', 'Quick Leader', 'leader', 'small')] },
+    { title: 'Tables', tools: [T('TABLE', 'Table', 'table', 'large')] },
+  ] },
+  { name: 'Parametric', panels: [
+    { title: 'Geometric', tools: [T('AUTOCONSTRAIN', 'Auto Constrain', 'constraint', 'large'), T('GEOMCONSTRAINT', 'Coincident', 'constraint', 'small'), T('GEOMCONSTRAINT', 'Parallel', 'constraint', 'small')] },
+    { title: 'Dimensional', tools: [T('DIMCONSTRAINT', 'Linear', 'dimlinear', 'large'), T('DIMCONSTRAINT', 'Aligned', 'dimaligned', 'small')] },
+    { title: 'Manage', tools: [T('DELCONSTRAINT', 'Delete Constraints', 'erase', 'large'), T('PARAMETERS', 'Parameters Manager', 'table', 'small')] },
+  ] },
+  { name: 'View', panels: [
+    VIEW_NAV,
+    { title: 'Viewport Tools', tools: [T('UCSICON', 'UCS Icon', 'ucs', 'large'), T('NAVVCUBE', 'View Cube', 'viewcube', 'small'), T('NAVBAR', 'Navigation Bar', 'orbit', 'small')] },
+    { title: 'Visual Styles', tools: [T('VSCURRENT', 'Visual Styles', 'visualstyle', 'large')] },
+    { title: 'Palettes', tools: [T('PROPERTIES', 'Properties', 'props', 'large'), T('LAYER', 'Layer Properties', 'layers', 'large'), T('TOOLPALETTES', 'Tool Palettes', 'table', 'small')] },
+  ] },
+  { name: 'Manage', panels: [
+    { title: 'Action Recorder', tools: [T('ACTRECORD', 'Record', 'plot', 'large')] },
+    { title: 'Customization', tools: [T('CUI', 'User Interface', 'settings', 'large'), T('ALIASEDIT', 'Edit Aliases', 'text', 'small')] },
+    { title: 'Cleanup', tools: [T('PURGE', 'Purge', 'cleanup', 'large'), T('AUDIT', 'Audit', 'check', 'small')] },
+  ] },
+  { name: 'Output', panels: [
+    { title: 'Plot', tools: [T('PLOT', 'Plot', 'plot', 'large'), T('PAGESETUP', 'Page Setup', 'sheet', 'small')] },
+    { title: 'Export', tools: [T('EXPORT', 'Export', 'export', 'large'), T('DXFOUT', 'DXF', 'export', 'small'), T('EXPORTPDF', 'PDF', 'export', 'small')] },
+  ] },
+  { name: 'Collaborate', panels: [
+    { title: 'Share', tools: [T('SHARE', 'Share', 'share', 'large')] },
+    { title: 'Compare', tools: [T('COMPARE', 'DWG Compare', 'copy', 'large')] },
+  ] },
+  { name: 'Express Tools', panels: [
+    { title: 'Blocks', tools: [T('BURST', 'Explode Attributes', 'explode', 'small'), T('NCOPY', 'Copy Nested', 'copy', 'small')] },
+    { title: 'Text', tools: [T('TXTEXP', 'Explode Text', 'text', 'small'), T('TCOUNT', 'Auto Number', 'text', 'small')] },
+    { title: 'Modify', tools: [T('EXTRIM', 'Cookie Cutter Trim', 'trim', 'small'), T('MSTRETCH', 'Multiple Stretch', 'stretch', 'small')] },
+  ] },
+];
+
+const MODELING_3D: RibbonTab[] = [
+  { name: 'Home', panels: [
+    { title: 'Modeling', tools: [
+      T('BOX', 'Box', 'box', 'large'), T('EXTRUDE', 'Extrude', 'extrude', 'large', 'EXT'),
+      T('CYLINDER', 'Cylinder', 'cylinder', 'small', 'CYL'), T('CONE', 'Cone', 'cone', 'small'), T('SPHERE', 'Sphere', 'sphere', 'small'),
+      T('PYRAMID', 'Pyramid', 'pyramid', 'small'), T('WEDGE', 'Wedge', 'wedge', 'small'), T('TORUS', 'Torus', 'torus', 'small'),
+      T('REVOLVE', 'Revolve', 'revolve', 'small', 'REV'), T('SWEEP', 'Sweep', 'sweep', 'small'), T('LOFT', 'Loft', 'loft', 'small'),
+      T('PRESSPULL', 'Presspull', 'presspull', 'small'),
+    ] },
+    { title: 'Solid Editing', tools: [T('UNION', 'Union', 'union', 'small', 'UNI'), T('SUBTRACT', 'Subtract', 'subtract', 'small', 'SU'), T('INTERSECT', 'Intersect', 'intersect', 'small', 'IN')] },
+    { ...DRAW_2D, tools: DRAW_2D.tools.slice(0, 6) },
+    { ...MODIFY, tools: MODIFY.tools.slice(0, 9) },
+    { title: 'Coordinates', tools: [T('UCS', 'UCS', 'ucs', 'large'), T('UCS', 'World', 'ucs', 'small')] },
+    { title: 'Layers', custom: 'layers' },
+    { title: 'View', custom: 'view' },
+  ] },
+  { name: 'Solid', panels: [
+    { title: 'Primitive', tools: [T('BOX', 'Box', 'box', 'large'), T('CYLINDER', 'Cylinder', 'cylinder', 'large'), T('SPHERE', 'Sphere', 'sphere', 'small'), T('CONE', 'Cone', 'cone', 'small'), T('TORUS', 'Torus', 'torus', 'small')] },
+    { title: 'Solid', tools: [T('EXTRUDE', 'Extrude', 'extrude', 'large'), T('PRESSPULL', 'Presspull', 'presspull', 'large'), T('SWEEP', 'Sweep', 'sweep', 'small'), T('REVOLVE', 'Revolve', 'revolve', 'small'), T('LOFT', 'Loft', 'loft', 'small')] },
+    { title: 'Boolean', tools: [T('UNION', 'Union', 'union', 'large'), T('SUBTRACT', 'Subtract', 'subtract', 'small'), T('INTERSECT', 'Intersect', 'intersect', 'small')] },
+  ] },
+  { name: 'Surface', panels: [{ title: 'Create', tools: [T('NETWORKSRF', 'Network', 'loft', 'large'), T('PLANESURF', 'Planar', 'rectangle', 'small')] }] },
+  { name: 'Mesh', panels: [{ title: 'Primitives', tools: [T('MESH', 'Mesh Box', 'box', 'large')] }] },
+  { name: 'Visualize', panels: [{ title: 'Visual Styles', tools: [T('VSCURRENT', 'Visual Styles', 'visualstyle', 'large')] }, VIEW_NAV] },
+  ...DRAFTING.filter((t) => ['Annotate', 'View', 'Manage', 'Output'].includes(t.name)),
+];
+
+export const ribbonFor = (w: Workspace): RibbonTab[] => (w === '3D Modeling' ? MODELING_3D : DRAFTING);

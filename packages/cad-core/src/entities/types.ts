@@ -1,0 +1,114 @@
+import type { Mat4 } from '../math/mat4';
+import type { Vec2 } from '../math/vec';
+import type { SolidShape } from '../solids/mesh';
+
+/**
+ * Entity data model. Plain serialisable objects (no classes) so that the same
+ * shape flows through undo/redo, WebSocket ops, IndexedDB, and Zod validation
+ * in @opencad/protocol.
+ *
+ * Handles are hex strings like DXF handles ("2A") so DXF round-trips keep
+ * references stable.
+ */
+export type Handle = string;
+
+/** AutoCAD Color Index: 0 = ByBlock, 256 = ByLayer, 1..255 = ACI. Or true-color. */
+export type Color = { kind: 'aci'; index: number } | { kind: 'rgb'; r: number; g: number; b: number };
+export const BYLAYER: Color = { kind: 'aci', index: 256 };
+export const BYBLOCK: Color = { kind: 'aci', index: 0 };
+
+/** Lineweight in 1/100 mm. -1 ByLayer, -2 ByBlock, -3 Default (DXF code 370 semantics). */
+export type Lineweight = number;
+export const LW_BYLAYER = -1;
+
+export interface EntityBase {
+  handle: Handle;
+  layer: string;
+  color: Color;
+  linetype: string; // "ByLayer" | "ByBlock" | name
+  lineweight: Lineweight;
+  /** 0..90 percent, or -1 for ByLayer. */
+  transparency: number;
+  /** Owner space: model or a layout name. */
+  space: 'model' | string;
+}
+
+export interface LineEntity extends EntityBase { type: 'LINE'; start: Vec2; end: Vec2 }
+/** Semi-infinite. */
+export interface RayEntity extends EntityBase { type: 'RAY'; base: Vec2; dir: Vec2 }
+/** Infinite construction line. */
+export interface XlineEntity extends EntityBase { type: 'XLINE'; base: Vec2; dir: Vec2 }
+export interface CircleEntity extends EntityBase { type: 'CIRCLE'; center: Vec2; radius: number }
+/** CCW arc from startAngle to endAngle (radians). */
+export interface ArcEntity extends EntityBase { type: 'ARC'; center: Vec2; radius: number; startAngle: number; endAngle: number }
+export interface PointEntity extends EntityBase { type: 'POINT'; position: Vec2 }
+export interface PolylineVertex { x: number; y: number; /** tan(sweep/4), DXF semantics; 0 = straight. */ bulge: number }
+export interface PolylineEntity extends EntityBase {
+  type: 'LWPOLYLINE';
+  vertices: PolylineVertex[];
+  closed: boolean;
+  constantWidth: number;
+}
+/** Ellipse: majorAxis is a vector from center; ratio = minor/major; params in radians. */
+export interface EllipseEntity extends EntityBase {
+  type: 'ELLIPSE'; center: Vec2; majorAxis: Vec2; ratio: number; startParam: number; endParam: number;
+}
+export interface TextEntity extends EntityBase {
+  type: 'TEXT'; position: Vec2; height: number; rotation: number; value: string; style: string;
+}
+
+/**
+ * Parametric 3D solid primitive (DXF type 3DSOLID). `matrix` places the
+ * primitive's local frame (base on z = 0) in the WCS.
+ */
+export interface SolidEntity extends EntityBase { type: '3DSOLID'; shape: SolidShape; matrix: Mat4 }
+
+export type CadEntity =
+  | LineEntity | RayEntity | XlineEntity | CircleEntity | ArcEntity
+  | PointEntity | PolylineEntity | EllipseEntity | TextEntity | SolidEntity;
+
+export type EntityType = CadEntity['type'];
+
+export interface Layer {
+  name: string;
+  color: Color;
+  linetype: string;
+  lineweight: Lineweight;
+  transparency: number;
+  on: boolean;
+  frozen: boolean;
+  locked: boolean;
+  plot: boolean;
+  description: string;
+}
+
+export const defaultLayer = (name: string, overrides: Partial<Layer> = {}): Layer => ({
+  name,
+  color: { kind: 'aci', index: 7 },
+  linetype: 'Continuous',
+  lineweight: -3,
+  transparency: 0,
+  on: true,
+  frozen: false,
+  locked: false,
+  plot: true,
+  description: '',
+  ...overrides,
+});
+
+/** Properties every new entity inherits from the drawing's "current" settings (CLAYER, CECOLOR, ...). */
+export type EntityProps = Omit<EntityBase, 'handle'>;
+export const defaultProps = (layer = '0'): EntityProps => ({
+  layer,
+  color: BYLAYER,
+  linetype: 'ByLayer',
+  lineweight: LW_BYLAYER,
+  transparency: -1,
+  space: 'model',
+});
+
+/** Distributive Omit so `NewEntity` keeps the discriminated union intact. */
+export type DistOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
+export type NewEntity = DistOmit<CadEntity, 'handle'>;
+/** Geometry-only shape — used by commands which then merge in current props. */
+export type EntityGeometry = DistOmit<CadEntity, keyof EntityBase>;

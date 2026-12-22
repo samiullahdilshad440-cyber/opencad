@@ -1,0 +1,30 @@
+@import "tailwindcss";
+
+/* Dark drafting theme, modelled on the classic CAD workspace layout (original styling). */
+@theme {
+  --color-chrome-900: #1e2329;  /* canvas surround */
+  --color-chrome-800: #262c33;  /* status bar, command line */
+  --color-chrome-700: #2f363e;  /* ribbon body */
+  --color-chrome-600: #3b434c;  /* ribbon tabs, palette headers */
+  --color-chrome-500: #4a535d;
+  --color-chrome-400: #6b7580;
+  --color-ink: #d7dde3;
+  --color-ink-dim: #9aa4ae;
+  --color-accent: #3d8bd9;
+  --color-accent-soft: #2b5f94;
+  --color-brand: #c23b2a;
+  --color-canvas: #212830;
+}
+
+html, body, #root { height: 100%; margin: 0; }
+body {
+  background: var(--color-chrome-900);
+  color: var(--color-ink);
+  font: 12px/1.35 "Segoe UI", system-ui, -apple-system, sans-serif;
+  overflow: hidden;
+  user-select: none;
+}
+input, select, button { font: inherit; color: inherit; }
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-thumb { background: var(--color-chrome-500); border-radius: 5px; }
+::-webkit-scrollbar-track { background: transparent; }

@@ -1,0 +1,952 @@
+import {
+  angleOf, applyOrtho, applyPolar, bboxAround, containsBBox, dist, entityBBox, entityDistance, formatNumber,
+  intersect, intersectsBBox, normAngle, OsnapMode, polar, rad2deg, resolveOsnap, segment, snapToGrid, toPrims,
+  translation, ucsFromSysvars, ucsToWorld, worldToUcs,
+  type BBox, type CadDocument, type CadEntity, type CommandEngine, type Handle, type SnapCandidate, type StandardView,
+  type Ucs, type Vec2, type Vec3, type VisualStyleName,
+} from '@opencad/cad-core';
+import {
+  basisLookingFrom, CadRenderer, quatSlerp, standardViewQuat, STANDARD_VIEW_DIRS, View3, type Rect, type ViewSnapshot,
+} from '@opencad/renderer';
+
+/** Everything the controller needs to know about chrome toggles (read each frame, no subscriptions). */
+export interface ViewSettings {
+  osnap: boolean; otrack: boolean; dyn: boolean; lwDisplay: boolean; transparency: boolean;
+  layout: 'Model' | 'Layout1' | 'Layout2'; visualStyle: VisualStyleName;
+}
+
+/** Low-frequency view facts mirrored into the UI store (never from the pointer hot path). */
+export interface ViewInfo { viewName: string; perspective: boolean }
+
+export interface ViewCallbacks {
+  onSelectionChange(handles: Handle[]): void;
+  getSelection(): Handle[];
+  getSettings(): ViewSettings;
+  onViewInfo(info: ViewInfo): void;
+}
+
+const SNAP_LABEL: Record<string, string> = {
+  END: 'Endpoint', MID: 'Midpoint', CEN: 'Center', GCE: 'Geometric Center', NOD: 'Node', QUA: 'Quadrant',
+  INT: 'Intersection', APP: 'Apparent Intersection', EXT: 'Extension', INS: 'Insertion', PER: 'Perpendicular',
+  TAN: 'Tangent', NEA: 'Nearest', PAR: 'Parallel',
+};
+
+export const VIEW_LABELS: Record<StandardView, string> = {
+  top: 'Top', bottom: 'Bottom', front: 'Front', back: 'Back', left: 'Left', right: 'Right',
+  swiso: 'SW Isometric', seiso: 'SE Isometric', neiso: 'NE Isometric', nwiso: 'NW Isometric',
+};
+
+const ALL_RUNNING = OsnapMode.END | OsnapMode.MID | OsnapMode.CEN | OsnapMode.INT | OsnapMode.QUA |
+  OsnapMode.PER | OsnapMode.TAN | OsnapMode.EXT | OsnapMode.NOD | OsnapMode.GCE;
+
+/** Height of the floating command line + history that overlays the canvas bottom. */
+const BOTTOM_RESERVED = 100;
+const GRIPOBJLIMIT = 100;
+const ANIM_MS = 300;
+
+const COLORS = {
+  crosshair: '#e8eef4', snap: '#ffd200', windowFill: 'rgba(40,110,220,0.18)', crossingFill: 'rgba(40,200,90,0.18)',
+  grip: '#2f7cf6', track: '#8fb9ff',
+};
+
+const BACKGROUND: Record<'2d' | '3d' | 'layout', string> = {
+  '2d': '#212830',
+  '3d': 'linear-gradient(180deg, #46515f 0%, #2c343e 55%, #1c2128 100%)',
+  layout: '#3a4048',
+};
+
+const v3 = (x: number, y: number, z = 0): Vec3 => ({ x, y, z });
+
+/**
+ * The hot path. Owns the WebGL canvas (via CadRenderer), a 2D overlay canvas
+ * for cursor/snap/grip graphics, the 3D camera (View3), snapping and
+ * selection gestures. React never re-renders on pointer moves: the controller
+ * writes the coordinate readout, dynamic-input tooltip and ViewCube transform
+ * straight into DOM nodes it was handed.
+ */
+export class ViewController {
+  private container: HTMLElement | null = null;
+  private glCanvas: HTMLCanvasElement | null = null;
+  private overlay: HTMLCanvasElement | null = null;
+  private ctx: CanvasRenderingContext2D | null = null;
+  renderer: CadRenderer | null = null;
+  private doc!: CadDocument;
+  private engine!: CommandEngine;
+  private offDoc: (() => void) | null = null;
+  private offEngine: (() => void) | null = null;
+  private ro: ResizeObserver | null = null;
+  private raf = 0;
+  private dirty = true;
+  private dpr = 1;
+
+  /** The model-space camera. Float64 throughout; the renderer re-bases geometry on its target. */
+  readonly view = new View3();
+
+  // Pointer state
+  private cursorScreen: Vec2 | null = null;
+  private cursorWorld: Vec2 | null = null;
+  /** Final point after snap/ortho/polar — what a click would submit. */
+  private effective: Vec2 | null = null;
+  private snap: SnapCandidate | null = null;
+  private polarInfo: { angle: number; distance: number } | null = null;
+  private hover: Handle | null = null;
+  private windowStart: Vec2 | null = null; // screen px, click-click window selection
+  private panning: Vec2 | null = null;
+  private orbiting: { last: Vec2; free: boolean } | null = null;
+  private panMode = false;
+  private orbitMode: null | 'orbit' | 'free' = null;
+  private acquired: Handle[] = [];
+  private acquireTimer = 0;
+  private viewHistory: ViewSnapshot[] = [];
+  private anim: { from: ViewSnapshot; to: ViewSnapshot; t0: number } | null = null;
+  private lastInfo = '';
+
+  /** DOM nodes written directly in the hot path. */
+  coordsEl: HTMLElement | null = null;
+  dynEl: HTMLElement | null = null;
+  cubeEl: HTMLElement | null = null;
+
+  constructor(private cb: ViewCallbacks) {
+    this.view.target = v3(150, 100);
+    this.view.scale = 0.5;
+  }
+
+  // ─── Lifecycle ───────────────────────────────────────────────────────────
+
+  attach(glCanvas: HTMLCanvasElement, overlay: HTMLCanvasElement): void {
+    this.glCanvas = glCanvas;
+    this.overlay = overlay;
+    this.container = overlay.parentElement!;
+    this.ctx = overlay.getContext('2d');
+    try {
+      this.renderer = new CadRenderer(glCanvas);
+      this.renderer.onNeedFrame = () => this.requestFrame();
+      if (this.doc) this.renderer.setDocument(this.doc);
+    } catch (err) {
+      this.renderer = null;
+      console.error(err);
+      this.engine?.print('WebGL2 is not available in this browser; the drawing cannot be displayed.');
+    }
+    this.ro = new ResizeObserver(() => this.resize());
+    this.ro.observe(this.container);
+    overlay.addEventListener('pointermove', this.onMove);
+    overlay.addEventListener('pointerdown', this.onDown);
+    overlay.addEventListener('pointerup', this.onUp);
+    overlay.addEventListener('pointerleave', this.onLeave);
+    overlay.addEventListener('wheel', this.onWheel, { passive: false });
+    overlay.addEventListener('contextmenu', this.onContext);
+    this.resize();
+    this.loop();
+  }
+
+  detach(): void {
+    cancelAnimationFrame(this.raf);
+    this.ro?.disconnect();
+    const c = this.overlay;
+    if (c) {
+      c.removeEventListener('pointermove', this.onMove);
+      c.removeEventListener('pointerdown', this.onDown);
+      c.removeEventListener('pointerup', this.onUp);
+      c.removeEventListener('pointerleave', this.onLeave);
+      c.removeEventListener('wheel', this.onWheel);
+      c.removeEventListener('contextmenu', this.onContext);
+    }
+    this.renderer?.dispose();
+    this.renderer = null;
+    this.overlay = this.glCanvas = this.container = null;
+  }
+
+  /** (Re)bind to a document/engine — called on New/Open. */
+  setSession(doc: CadDocument, engine: CommandEngine): void {
+    this.offDoc?.();
+    this.offEngine?.();
+    this.doc = doc;
+    this.engine = engine;
+    this.acquired = [];
+    this.offDoc = doc.subscribe(() => this.requestFrame());
+    this.offEngine = engine.onState(() => { this.windowStart = null; this.panMode = false; this.updateEffective(); this.requestFrame(); });
+    this.windowStart = null;
+    this.renderer?.setDocument(doc);
+    this.requestFrame();
+  }
+
+  requestFrame(): void { this.dirty = true; }
+
+  private loop = () => {
+    this.raf = requestAnimationFrame(this.loop);
+    if (this.anim) this.stepAnimation(performance.now());
+    if (!this.dirty || !this.ctx) return;
+    this.dirty = false;
+    this.draw();
+  };
+
+  private resize(): void {
+    const box = this.container!.getBoundingClientRect();
+    this.dpr = window.devicePixelRatio || 1;
+    const o = this.overlay!;
+    o.width = Math.max(1, Math.round(box.width * this.dpr));
+    o.height = Math.max(1, Math.round(box.height * this.dpr));
+    o.style.width = this.glCanvas!.style.width = `${box.width}px`;
+    o.style.height = this.glCanvas!.style.height = `${box.height}px`;
+    this.view.width = Math.max(1, box.width);
+    this.view.height = Math.max(1, box.height);
+    this.renderer?.setSize(this.view.width, this.view.height, this.dpr);
+    this.requestFrame();
+  }
+
+  // ─── View commands ───────────────────────────────────────────────────────
+
+  private pushView() { this.viewHistory.push(this.view.snapshot()); if (this.viewHistory.length > 20) this.viewHistory.shift(); }
+
+  /** Where Zoom Extents would put the camera for orientation `q`. */
+  private extentsSnapshot(from: View3 = this.view): ViewSnapshot {
+    const tmp = new View3();
+    tmp.width = this.view.width; tmp.height = this.view.height;
+    tmp.restore(from.snapshot());
+    const ext = this.renderer?.extents3() ?? this.docExtents();
+    if (!ext) { tmp.target = v3(150, 100); tmp.scale = 0.5; return tmp.snapshot(); }
+    tmp.fit(ext.min, ext.max, BOTTOM_RESERVED);
+    return tmp.snapshot();
+  }
+
+  private docExtents(): { min: Vec3; max: Vec3 } | null {
+    const e = this.doc.index.extents();
+    return e ? { min: v3(e.minX, e.minY), max: v3(e.maxX, e.maxY) } : null;
+  }
+
+  zoomExtents(): void {
+    this.pushView();
+    this.anim = null;
+    this.view.restore(this.extentsSnapshot());
+    this.viewChanged();
+  }
+
+  zoomPrevious(): void {
+    const v = this.viewHistory.pop();
+    if (v) this.animateTo(v);
+  }
+
+  zoomBy(factor: number, aroundScreen?: Vec2): void {
+    const s = aroundScreen ?? { x: this.view.width / 2, y: this.view.height / 2 };
+    this.view.zoomAt(s.x, s.y, factor);
+    this.viewChanged();
+  }
+
+  /** Preset views (ViewCube faces, -VIEW, ribbon) — animated, then zoomed to extents like AutoCAD. */
+  setStandardView(name: StandardView): void {
+    const tmp = new View3();
+    tmp.restore(this.view.snapshot());
+    tmp.q = standardViewQuat(name);
+    this.goTo(tmp);
+  }
+
+  /** ViewCube click on a face/edge/corner: look from that direction. */
+  lookFrom(dir: Vec3): void {
+    const tmp = new View3();
+    tmp.restore(this.view.snapshot());
+    tmp.q = Math.abs(dir.x) < 1e-9 && Math.abs(dir.y) < 1e-9
+      ? (dir.z > 0 ? standardViewQuat('top') : standardViewQuat('bottom'))
+      : basisLookingFrom(dir);
+    this.goTo(tmp);
+  }
+
+  /** ViewCube Home: SW isometric, zoom extents. */
+  home(): void { this.setStandardView('swiso'); }
+
+  planView(): void {
+    const tmp = new View3();
+    tmp.restore(this.view.snapshot());
+    tmp.setPlan(this.ucs().angle);
+    this.goTo(tmp);
+  }
+
+  setPerspective(on: boolean): void {
+    if (this.view.perspective === on) return;
+    this.view.perspective = on;
+    this.viewChanged();
+  }
+
+  private goTo(dest: View3): void {
+    this.pushView();
+    this.animateTo(this.extentsSnapshot(dest));
+  }
+
+  private animateTo(to: ViewSnapshot): void {
+    this.anim = { from: this.view.snapshot(), to, t0: performance.now() };
+    this.requestFrame();
+  }
+
+  private stepAnimation(now: number): void {
+    const a = this.anim!;
+    const t = Math.min(1, (now - a.t0) / ANIM_MS);
+    const e = t < 0.5 ? 2 * t * t : 1 - (-2 * t + 2) ** 2 / 2;
+    const lerp = (x: number, y: number) => x + (y - x) * e;
+    this.view.q = quatSlerp(a.from.q, a.to.q, e);
+    this.view.target = v3(lerp(a.from.target.x, a.to.target.x), lerp(a.from.target.y, a.to.target.y), lerp(a.from.target.z, a.to.target.z));
+    this.view.scale = Math.exp(lerp(Math.log(a.from.scale), Math.log(a.to.scale)));
+    this.view.perspective = a.to.perspective;
+    if (t >= 1) { this.view.restore(a.to); this.anim = null; }
+    this.viewChanged();
+  }
+
+  private viewChanged(): void {
+    this.requestFrame();
+    if (this.cursorScreen) this.syncCursor(this.cursorScreen);
+    if (!this.anim && !this.orbiting) this.emitInfo();
+  }
+
+  /** Name of the current orientation ("Top", "SW Isometric", "Custom View"). */
+  viewName(): string {
+    const q = this.view.q;
+    for (const [name, label] of Object.entries(VIEW_LABELS) as [StandardView, string][]) {
+      const s = standardViewQuat(name);
+      if (Math.abs(q.x * s.x + q.y * s.y + q.z * s.z + q.w * s.w) > 1 - 1e-9) return label;
+    }
+    if (this.view.isPlan) return 'Top';
+    return 'Custom View';
+  }
+
+  private emitInfo(): void {
+    const info = { viewName: this.viewName(), perspective: this.view.perspective };
+    const key = `${info.viewName}|${info.perspective}`;
+    if (key === this.lastInfo) return;
+    this.lastInfo = key;
+    this.cb.onViewInfo(info);
+  }
+
+  startPanMode(): void { this.orbitMode = null; this.panMode = true; this.engine.print('Press ESC or ENTER to exit, or right-click to display shortcut menu.'); this.requestFrame(); }
+
+  startOrbitMode(free: boolean): void {
+    this.panMode = false;
+    this.orbitMode = free ? 'free' : 'orbit';
+    this.engine.print(`${free ? '3DFORBIT' : '3DORBIT'}: drag to orbit. Press ESC or ENTER to exit.`);
+    this.requestFrame();
+  }
+
+  /** Leave Pan/Orbit mode (ESC or ENTER). */
+  exitNavMode(): boolean {
+    const was = this.panMode || this.orbitMode !== null;
+    this.panMode = false; this.orbitMode = null;
+    if (was) this.requestFrame();
+    return was;
+  }
+
+  /** Window selection or navigation mode in progress? (Esc cancels it before anything else.) */
+  cancelGesture(): boolean {
+    if (this.windowStart) { this.windowStart = null; this.requestFrame(); return true; }
+    return this.exitNavMode();
+  }
+
+  // ─── Pointer handling ────────────────────────────────────────────────────
+
+  private screenPoint(e: PointerEvent | MouseEvent | WheelEvent): Vec2 {
+    const r = this.overlay!.getBoundingClientRect();
+    return { x: e.clientX - r.left, y: e.clientY - r.top };
+  }
+
+  private get inModel() { return this.cb.getSettings().layout === 'Model'; }
+  private ucs(): Ucs { return ucsFromSysvars(this.doc.sysvars); }
+
+  /** Plan view whose screen axes are the world axes — the fast R-tree pick/select path applies. */
+  private get worldAligned(): boolean { const r = this.view.right; return this.view.isPlan && r.x > 1 - 1e-9; }
+
+  private syncCursor(s: Vec2): void {
+    this.cursorScreen = s;
+    this.cursorWorld = this.view.screenToPlane(s.x, s.y, 0);
+    this.engine.setCursor(this.cursorWorld);
+    this.updateEffective();
+    this.writeReadouts();
+  }
+
+  private onMove = (e: PointerEvent) => {
+    const s = this.screenPoint(e);
+    if (this.panning) {
+      this.view.pan(s.x - this.panning.x, s.y - this.panning.y);
+      this.panning = s;
+      this.anim = null;
+      this.viewChanged();
+    } else if (this.orbiting) {
+      this.view.orbit(s.x - this.orbiting.last.x, s.y - this.orbiting.last.y, this.orbiting.free);
+      this.orbiting.last = s;
+      this.anim = null;
+      this.viewChanged();
+    }
+    this.syncCursor(s);
+    this.requestFrame();
+  };
+
+  private onLeave = () => {
+    this.cursorScreen = null; this.snap = null; this.hover = null;
+    if (this.dynEl) this.dynEl.style.display = 'none';
+    this.requestFrame();
+  };
+
+  private onWheel = (e: WheelEvent) => {
+    e.preventDefault();
+    this.anim = null;
+    this.zoomBy(e.deltaY < 0 ? 1.25 : 0.8, this.screenPoint(e));
+  };
+
+  private onContext = (e: MouseEvent) => e.preventDefault();
+
+  private onDown = (e: PointerEvent) => {
+    this.overlay!.setPointerCapture(e.pointerId);
+    const s = this.screenPoint(e);
+    // Touch/pen or synthetic clicks may arrive without a prior move: sync the cursor first.
+    this.syncCursor(s);
+    // Shift+wheel-drag orbits (Ctrl+Shift = free orbit); left-drag orbits in 3DORBIT mode.
+    if ((e.button === 1 && e.shiftKey) || (e.button === 0 && this.orbitMode)) {
+      this.orbiting = { last: s, free: e.button === 1 ? e.ctrlKey : this.orbitMode === 'free' };
+      this.pushView();
+      return;
+    }
+    if (e.button === 1 || (e.button === 0 && this.panMode)) {
+      if (e.button === 1 && e.detail === 2) { this.zoomExtents(); return; }
+      this.panning = s; return;
+    }
+    if (!this.inModel) return;
+    if (e.button === 2) { this.onRightClick(); return; }
+    if (e.button !== 0) return;
+    this.onLeftClick(e.shiftKey);
+  };
+
+  private onUp = (e: PointerEvent) => {
+    if (this.panning) this.panning = null;
+    if (this.orbiting) { this.orbiting = null; this.emitInfo(); }
+    this.overlay!.releasePointerCapture?.(e.pointerId);
+    this.requestFrame();
+  };
+
+  /** Right-click = Enter (AutoCAD's "Enter" right-click behaviour). */
+  private onRightClick(): void {
+    if (this.windowStart) { this.windowStart = null; this.requestFrame(); return; }
+    if (this.exitNavMode()) return;
+    this.engine.submitText('');
+  }
+
+  private onLeftClick(shift: boolean): void {
+    const st = this.engine.state;
+    const prompt = st.prompt;
+    const w = this.cursorWorld!;
+    const s = this.cursorScreen!;
+
+    // A second click completes a window/crossing selection.
+    if (this.windowStart) {
+      const handles = this.windowSelect(this.windowStart, s);
+      this.windowStart = null;
+      this.applySelection(handles, shift);
+      return;
+    }
+
+    if (prompt && (prompt.type === 'point' || prompt.type === 'distance' || prompt.type === 'angle')) {
+      this.engine.submitPoint(this.effective ?? w, { fromMouse: false });
+      return;
+    }
+
+    if (prompt?.type === 'entity') {
+      const h = this.pick(s);
+      if (h) this.engine.submitEntity(h, w);
+      else this.engine.print('No object found.');
+      return;
+    }
+
+    // Select objects prompt, or no command (pickfirst / grips).
+    const h = this.pick(s);
+    if (h) { this.applySelection([h], shift); return; }
+    this.windowStart = s;
+    this.requestFrame();
+  }
+
+  private applySelection(handles: Handle[], remove: boolean): void {
+    if (this.engine.state.prompt?.type === 'select') {
+      if (!remove) this.engine.submitSelection(handles);
+      return;
+    }
+    const cur = new Set(this.cb.getSelection());
+    for (const h of handles) remove ? cur.delete(h) : cur.add(h);
+    this.cb.onSelectionChange([...cur]);
+    this.requestFrame();
+  }
+
+  // ─── Snapping pipeline ───────────────────────────────────────────────────
+
+  private promptBase(): Vec2 | undefined {
+    const p = this.engine.state.prompt;
+    return p && 'base' in p ? p.base : undefined;
+  }
+
+  private wantsPoint(): boolean {
+    const t = this.engine.state.prompt?.type;
+    return t === 'point' || t === 'distance' || t === 'angle';
+  }
+
+  /** cursor → OSNAP (or override) → ORTHO/POLAR → grid SNAP. Ortho, polar and grid follow the UCS. */
+  private updateEffective(): void {
+    const w = this.cursorWorld;
+    this.snap = null; this.polarInfo = null; this.hover = null; this.effective = w;
+    if (!w || !this.inModel || this.panMode || this.orbitMode) return;
+    const settings = this.cb.getSettings();
+    const sv = this.doc.sysvars;
+
+    if (!this.wantsPoint()) {
+      // Selection mode: highlight the object under the pickbox.
+      if (!this.windowStart && this.cursorScreen) this.hover = this.pick(this.cursorScreen);
+      return;
+    }
+
+    const base = this.promptBase();
+    const override = this.engine.state.osnapOverride;
+    const modes = override !== null ? override : settings.osnap ? ((sv.OSMODE as number) | ALL_RUNNING) : 0;
+    if (modes) {
+      const aperture = (sv.APERTURE as number) * this.view.scale;
+      this.snap = resolveOsnap(this.doc, {
+        cursor: w, aperture, modes, acquired: settings.otrack ? this.acquired : [], ...(base && { lastPoint: base }),
+      });
+      // Object snap tracking: pausing on an endpoint acquires its object for EXT.
+      if (this.snap && settings.otrack && (this.snap.mode === 'END' || this.snap.mode === 'MID')) {
+        clearTimeout(this.acquireTimer);
+        const h = this.snap.handle;
+        this.acquireTimer = window.setTimeout(() => {
+          if (!this.acquired.includes(h)) this.acquired = [...this.acquired.slice(-6), h];
+        }, 400);
+      }
+    }
+    if (this.snap) { this.effective = this.snap.point; return; }
+
+    const ucs = this.ucs();
+    const U = (p: Vec2) => worldToUcs(ucs, p), W = (p: Vec2) => ucsToWorld(ucs, p);
+    let p = U(w);
+    const b = base && U(base);
+    if (b && sv.ORTHOMODE) p = applyOrtho(b, p);
+    else if (b && sv.POLARMODE) {
+      const pr = applyPolar(b, p, sv.POLARANG as number, (3 * Math.PI) / 180);
+      if (pr) { p = pr.point; this.polarInfo = { angle: pr.angle + ucs.angle, distance: dist(b, p) }; }
+    }
+    if (sv.SNAPMODE && !this.polarInfo) p = snapToGrid(p, sv.SNAPUNIT as number);
+    this.effective = W(p);
+  }
+
+  private selectable = (e: CadEntity) => this.doc.isSelectable(e);
+
+  /** Nearest selectable object within PICKBOX of a screen point. */
+  private pick(s: Vec2): Handle | null {
+    const tolPx = (this.doc.sysvars.PICKBOX as number) + 2;
+    if (!this.worldAligned) return this.renderer?.pick(this.view, s.x, s.y, tolPx, this.selectable) ?? null;
+    const w = this.view.screenToPlane(s.x, s.y);
+    const tol = tolPx * this.view.scale;
+    let best: Handle | null = null, bestD = Infinity;
+    for (const e of this.doc.queryVisible(bboxAround(w, tol))) {
+      if (!this.doc.isSelectable(e)) continue;
+      const d = entityDistance(e, w);
+      if (d <= tol && d < bestD) { bestD = d; best = e.handle; }
+    }
+    return best;
+  }
+
+  /** Left→right = Window (fully inside). Right→left = Crossing (touching). Corners in screen px. */
+  private windowSelect(a: Vec2, b: Vec2): Handle[] {
+    const crossing = b.x < a.x;
+    if (!this.worldAligned) {
+      const r = { x0: Math.min(a.x, b.x), y0: Math.min(a.y, b.y), x1: Math.max(a.x, b.x), y1: Math.max(a.y, b.y) };
+      return this.renderer?.windowSelect(this.view, r, crossing, this.selectable) ?? [];
+    }
+    const wa = this.view.screenToPlane(a.x, a.y), wb = this.view.screenToPlane(b.x, b.y);
+    const box: BBox = { minX: Math.min(wa.x, wb.x), minY: Math.min(wa.y, wb.y), maxX: Math.max(wa.x, wb.x), maxY: Math.max(wa.y, wb.y) };
+    const edges = [
+      segment({ x: box.minX, y: box.minY }, { x: box.maxX, y: box.minY }), segment({ x: box.maxX, y: box.minY }, { x: box.maxX, y: box.maxY }),
+      segment({ x: box.maxX, y: box.maxY }, { x: box.minX, y: box.maxY }), segment({ x: box.minX, y: box.maxY }, { x: box.minX, y: box.minY }),
+    ];
+    const out: Handle[] = [];
+    for (const e of this.doc.queryVisible(box)) {
+      if (!this.doc.isSelectable(e)) continue;
+      const eb = entityBBox(e);
+      if (containsBBox(box, eb)) { out.push(e.handle); continue; }
+      if (!crossing || !intersectsBBox(box, eb)) continue;
+      const prims = toPrims(e);
+      if (prims.length === 0 || prims.some((p) => edges.some((ed) => intersect(p, ed).length > 0))) out.push(e.handle);
+    }
+    return out;
+  }
+
+  // ─── Readouts (direct DOM writes) ────────────────────────────────────────
+
+  private writeReadouts(): void {
+    const pw = this.effective ?? this.cursorWorld;
+    const ucs = this.ucs();
+    const p = pw && worldToUcs(ucs, pw);
+    const prec = this.doc.sysvars.LUPREC as number;
+    if (this.coordsEl && p) this.coordsEl.textContent = `${formatNumber(p.x, prec)}, ${formatNumber(p.y, prec)}, ${formatNumber(0, prec)}`;
+    const dyn = this.dynEl;
+    if (!dyn) return;
+    const st = this.engine.state;
+    if (!this.cb.getSettings().dyn || !this.cursorScreen || !this.inModel || this.panMode || this.orbitMode) { dyn.style.display = 'none'; return; }
+    dyn.style.display = 'flex';
+    dyn.style.transform = `translate(${this.cursorScreen.x + 22}px, ${this.cursorScreen.y + 22}px)`;
+    const base = this.promptBase();
+    const msg = dyn.querySelector<HTMLElement>('[data-msg]')!;
+    const f1 = dyn.querySelector<HTMLElement>('[data-f1]')!;
+    const f2 = dyn.querySelector<HTMLElement>('[data-f2]')!;
+    msg.textContent = st.prompt ? st.prompt.message : '';
+    msg.style.display = st.prompt ? '' : 'none';
+    if (pw && p && base && this.wantsPoint()) {
+      f1.textContent = formatNumber(dist(base, pw), prec);
+      f2.textContent = `${formatNumber(rad2deg(normAngle(angleOf(base, pw) - ucs.angle)), 0)}°`;
+      f1.style.display = f2.style.display = '';
+    } else if (p && this.wantsPoint()) {
+      f1.textContent = formatNumber(p.x, prec);
+      f2.textContent = formatNumber(p.y, prec);
+      f1.style.display = f2.style.display = '';
+    } else {
+      f1.style.display = f2.style.display = 'none';
+      if (!st.prompt) dyn.style.display = 'none';
+    }
+  }
+
+  // ─── Drawing ─────────────────────────────────────────────────────────────
+
+  private toScreen(p: Vec2, z = 0) { return this.view.worldToScreen(v3(p.x, p.y, z)); }
+
+  private draw(): void {
+    const settings = this.cb.getSettings();
+    const layout = settings.layout !== 'Model';
+    const style = settings.visualStyle;
+    if (this.container) {
+      this.container.style.background = layout ? BACKGROUND.layout : style === '2dwireframe' && this.view.isPlan ? BACKGROUND['2d'] : BACKGROUND['3d'];
+    }
+    const ctx = this.ctx!;
+    ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+    ctx.clearRect(0, 0, this.view.width, this.view.height);
+
+    const r = this.renderer;
+    if (layout) {
+      const L = this.layoutGeometry();
+      if (r) {
+        r.setHighlight([]); r.setHover(null); r.setGhost([], null);
+        if (r.render({ view: this.view, style, lwDisplay: settings.lwDisplay, transparency: settings.transparency, grid: false, ucs: this.ucs(), layout: L.frame })) this.dirty = true;
+      }
+      this.drawLayoutOverlay(ctx, L, settings);
+      this.updateCube();
+      return;
+    }
+
+    if (r) {
+      const sel = this.cb.getSelection();
+      r.setHighlight(sel.length > 20000 ? [] : sel);
+      r.setHover(this.hover);
+      this.syncGhost(r);
+      const more = r.render({
+        view: this.view, style, lwDisplay: settings.lwDisplay, transparency: settings.transparency,
+        grid: !!this.doc.sysvars.GRIDMODE, ucs: this.ucs(),
+      });
+      if (more) this.dirty = true;
+    }
+    this.drawGrips(ctx);
+    this.drawPreview(ctx);
+    this.drawSelectionWindow(ctx);
+    this.drawSnapMarker(ctx);
+    this.drawUcsIcon(ctx);
+    this.drawCrosshair(ctx);
+    this.updateCube();
+  }
+
+  /** MOVE/COPY drag the selection along as a GPU ghost (no re-tessellation per mouse move). */
+  private syncGhost(r: CadRenderer): void {
+    const base = this.promptBase(), p = this.effective, cmd = this.engine.state.command;
+    if (base && p && this.wantsPoint() && (cmd === 'MOVE' || cmd === 'COPY')) {
+      const hs = this.engine.previousSelection;
+      r.setGhost(hs.length > 5000 ? [] : hs, translation(p.x - base.x, p.y - base.y));
+    } else r.setGhost([], null);
+  }
+
+  private drawGrips(ctx: CanvasRenderingContext2D): void {
+    const selection = this.cb.getSelection();
+    if (selection.length === 0 || selection.length > GRIPOBJLIMIT) return;
+    ctx.fillStyle = COLORS.grip;
+    ctx.strokeStyle = '#0b1a33';
+    ctx.lineWidth = 1;
+    for (const h of selection) {
+      const e = this.doc.get(h);
+      if (!e) continue;
+      for (const g of gripPoints(e)) {
+        const s = this.toScreen(g);
+        if (!s.visible) continue;
+        ctx.fillRect(s.x - 4, s.y - 4, 8, 8);
+        ctx.strokeRect(s.x - 4.5, s.y - 4.5, 9, 9);
+      }
+    }
+  }
+
+  /** Rubber-band preview of what the active command will create (projected, so it works in 3D views). */
+  private drawPreview(ctx: CanvasRenderingContext2D): void {
+    const base = this.promptBase();
+    const p = this.effective;
+    if (!base || !p || !this.wantsPoint()) return;
+    const cmd = this.engine.state.command;
+    const a = this.toScreen(base), b = this.toScreen(p);
+    if (!a.visible || !b.visible) return;
+    ctx.save();
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    const msg = this.engine.state.prompt?.message ?? '';
+    const path = (pts: Vec2[], close = false) => {
+      pts.forEach((q, i) => { const s = this.toScreen(q); if (i) ctx.lineTo(s.x, s.y); else ctx.moveTo(s.x, s.y); });
+      if (close) ctx.closePath();
+    };
+    if ((cmd === 'CIRCLE' || cmd === 'CYLINDER' || cmd === 'CONE' || cmd === 'SPHERE' || cmd === 'TORUS') && /radius|diameter/i.test(msg)) {
+      const rr = dist(base, p) * (/diameter/i.test(msg) ? 0.5 : 1);
+      path(Array.from({ length: 73 }, (_, i) => polar(base, (i / 72) * Math.PI * 2, rr)));
+      ctx.stroke(); ctx.beginPath(); ctx.setLineDash([4, 4]);
+      ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y);
+    } else if (cmd === 'RECTANG' || ((cmd === 'BOX' || cmd === 'WEDGE') && /corner/i.test(msg))) {
+      path([base, { x: p.x, y: base.y }, p, { x: base.x, y: p.y }], true);
+    } else {
+      if (cmd === 'MOVE' || cmd === 'COPY' || cmd === 'ROTATE' || cmd === 'SCALE' || cmd === 'MIRROR') ctx.setLineDash([4, 4]);
+      ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y);
+    }
+    ctx.stroke();
+    ctx.restore();
+
+    if (this.polarInfo) {
+      // Polar tracking path + tooltip.
+      ctx.save();
+      ctx.strokeStyle = COLORS.track; ctx.setLineDash([2, 4]); ctx.lineWidth = 1;
+      const f = this.toScreen(polar(base, this.polarInfo.angle, this.view.scale * 4000));
+      if (f.visible) { ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(f.x, f.y); ctx.stroke(); }
+      ctx.restore();
+      const ang = normAngle(this.polarInfo.angle - this.ucs().angle);
+      this.tooltip(ctx, b.x + 14, b.y - 18, `Polar: ${formatNumber(this.polarInfo.distance, 4)} < ${formatNumber(rad2deg(ang), 0)}°`);
+    }
+  }
+
+  private drawSelectionWindow(ctx: CanvasRenderingContext2D): void {
+    if (!this.windowStart || !this.cursorScreen) return;
+    const a = this.windowStart, b = this.cursorScreen;
+    const crossing = b.x < a.x;
+    ctx.save();
+    ctx.fillStyle = crossing ? COLORS.crossingFill : COLORS.windowFill;
+    ctx.strokeStyle = crossing ? '#7fe39a' : '#9cc6ff';
+    ctx.setLineDash(crossing ? [5, 4] : []);
+    const x = Math.min(a.x, b.x), y = Math.min(a.y, b.y), w = Math.abs(b.x - a.x), h = Math.abs(b.y - a.y);
+    ctx.fillRect(x, y, w, h);
+    ctx.strokeRect(x + 0.5, y + 0.5, w, h);
+    ctx.restore();
+  }
+
+  private drawSnapMarker(ctx: CanvasRenderingContext2D): void {
+    const s = this.snap;
+    if (!s) return;
+    const p = this.toScreen(s.point);
+    if (!p.visible) return;
+    const r = 6;
+    ctx.save();
+    ctx.strokeStyle = COLORS.snap;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    switch (s.mode) {
+      case 'END': ctx.rect(p.x - r, p.y - r, 2 * r, 2 * r); break;
+      case 'MID': ctx.moveTo(p.x, p.y - r); ctx.lineTo(p.x + r, p.y + r * 0.8); ctx.lineTo(p.x - r, p.y + r * 0.8); ctx.closePath(); break;
+      case 'CEN': case 'GCE': ctx.arc(p.x, p.y, r, 0, Math.PI * 2); break;
+      case 'QUA': ctx.moveTo(p.x, p.y - r); ctx.lineTo(p.x + r, p.y); ctx.lineTo(p.x, p.y + r); ctx.lineTo(p.x - r, p.y); ctx.closePath(); break;
+      case 'INT': case 'APP': ctx.moveTo(p.x - r, p.y - r); ctx.lineTo(p.x + r, p.y + r); ctx.moveTo(p.x + r, p.y - r); ctx.lineTo(p.x - r, p.y + r); break;
+      case 'PER': ctx.moveTo(p.x - r, p.y + r); ctx.lineTo(p.x + r, p.y + r); ctx.moveTo(p.x - r, p.y + r); ctx.lineTo(p.x - r, p.y - r); ctx.moveTo(p.x - r, p.y); ctx.lineTo(p.x, p.y); ctx.lineTo(p.x, p.y + r); break;
+      case 'TAN': ctx.arc(p.x, p.y, r * 0.8, 0, Math.PI * 2); ctx.moveTo(p.x - r, p.y - r); ctx.lineTo(p.x + r, p.y - r); break;
+      case 'NEA': ctx.moveTo(p.x - r, p.y - r); ctx.lineTo(p.x + r, p.y - r); ctx.lineTo(p.x - r, p.y + r); ctx.lineTo(p.x + r, p.y + r); ctx.closePath(); break;
+      case 'NOD': ctx.arc(p.x, p.y, r, 0, Math.PI * 2); ctx.moveTo(p.x - r, p.y - r); ctx.lineTo(p.x + r, p.y + r); ctx.moveTo(p.x + r, p.y - r); ctx.lineTo(p.x - r, p.y + r); break;
+      case 'EXT': case 'PAR': ctx.moveTo(p.x - r, p.y); ctx.lineTo(p.x + r, p.y); ctx.moveTo(p.x, p.y - r); ctx.lineTo(p.x, p.y + r); break;
+      default: ctx.rect(p.x - r, p.y - r, 2 * r, 2 * r);
+    }
+    ctx.stroke();
+    if (s.mode === 'EXT') {
+      // Dotted extension path back to the object.
+      const src = this.doc.get(s.handle);
+      const l = (src ? toPrims(src) : []).find((q) => q.kind === 'line');
+      if (l && l.kind === 'line') {
+        const a = this.toScreen({ x: l.p.x + l.d.x, y: l.p.y + l.d.y }), b0 = this.toScreen(l.p);
+        const near = Math.hypot(a.x - p.x, a.y - p.y) < Math.hypot(b0.x - p.x, b0.y - p.y) ? a : b0;
+        ctx.setLineDash([2, 4]); ctx.lineWidth = 1; ctx.strokeStyle = COLORS.track;
+        ctx.beginPath(); ctx.moveTo(near.x, near.y); ctx.lineTo(p.x, p.y); ctx.stroke();
+      }
+    }
+    ctx.restore();
+    this.tooltip(ctx, p.x + 12, p.y - 30, SNAP_LABEL[s.mode] ?? s.mode);
+  }
+
+  private tooltip(ctx: CanvasRenderingContext2D, x: number, y: number, text: string): void {
+    ctx.save();
+    ctx.font = '11px "Segoe UI", sans-serif';
+    const w = ctx.measureText(text).width + 10;
+    ctx.fillStyle = 'rgba(255,255,225,0.95)';
+    ctx.strokeStyle = '#555';
+    ctx.fillRect(x, y, w, 17);
+    ctx.strokeRect(x + 0.5, y + 0.5, w, 17);
+    ctx.fillStyle = '#111';
+    ctx.fillText(text, x + 5, y + 12.5);
+    ctx.restore();
+  }
+
+  /** Screen directions of the UCS axes at a world point (zero length when an axis points at the eye). */
+  private ucsAxes(at: Vec2) {
+    const u = this.ucs(), c = Math.cos(u.angle), s = Math.sin(u.angle);
+    const p = v3(at.x, at.y), len = this.view.scale * 40;
+    return {
+      x: this.view.screenDir(p, v3(c, s), len),
+      y: this.view.screenDir(p, v3(-s, c), len),
+      z: this.view.screenDir(p, v3(0, 0, 1), len),
+    };
+  }
+
+  /** Crosshair lines follow the projected UCS X/Y axes, so the same code serves plan and 3D views. */
+  private drawCrosshair(ctx: CanvasRenderingContext2D): void {
+    const c = this.cursorScreen;
+    const o = this.overlay!;
+    if (this.panMode) { o.style.cursor = this.panning ? 'grabbing' : 'grab'; return; }
+    if (this.orbitMode) { o.style.cursor = this.orbiting ? 'grabbing' : 'move'; return; }
+    o.style.cursor = 'none';
+    if (!c || !this.cursorWorld) return;
+    const { width, height } = this.view;
+    const selectMode = !this.wantsPoint();
+    const pick = (this.doc.sysvars.PICKBOX as number) + 2;
+    const crossSize = 0.05 * Math.max(width, height); // CURSORSIZE ≈ 5%
+    const axes = this.ucsAxes(this.cursorWorld);
+    const plan = this.view.isPlan;
+    const x = Math.round(c.x) + 0.5, y = Math.round(c.y) + 0.5;
+    const gap = selectMode ? pick : 0;
+    ctx.save();
+    ctx.lineWidth = 1;
+    const arm = (d: { x: number; y: number; len: number }, color: string, size: number) => {
+      if (d.len < 0.5) return;
+      // Clip the gap where the axis meets the pickbox square.
+      const g = gap / Math.max(Math.abs(d.x), Math.abs(d.y), 1e-6);
+      ctx.strokeStyle = color;
+      ctx.beginPath();
+      ctx.moveTo(x - d.x * size, y - d.y * size); ctx.lineTo(x - d.x * g, y - d.y * g);
+      ctx.moveTo(x + d.x * g, y + d.y * g); ctx.lineTo(x + d.x * size, y + d.y * size);
+      ctx.stroke();
+    };
+    arm(axes.x, plan ? COLORS.crosshair : '#f08080', crossSize);
+    arm(axes.y, plan ? COLORS.crosshair : '#80e090', crossSize);
+    if (!plan) arm(axes.z, '#80a8ff', crossSize * 0.6);
+    ctx.strokeStyle = COLORS.crosshair;
+    const t = this.engine.state.prompt?.type;
+    if (selectMode && (this.engine.state.command === null || t === 'select' || t === 'entity')) {
+      ctx.strokeRect(x - pick, y - pick, pick * 2, pick * 2);
+    }
+    ctx.restore();
+  }
+
+  /** UCS icon (bottom-left): projected axes; a "W"-less square marks the WCS like AutoCAD's 2D icon. */
+  private drawUcsIcon(ctx: CanvasRenderingContext2D): void {
+    const ox = 34, oy = this.view.height - 34;
+    const u = this.ucs();
+    const axes = this.ucsAxes({ x: this.view.target.x, y: this.view.target.y });
+    const L = 40;
+    ctx.save();
+    ctx.lineWidth = 2;
+    ctx.font = 'bold 11px "Segoe UI", sans-serif';
+    const draw = (d: { x: number; y: number; len: number }, color: string, label: string, len: number) => {
+      if (d.len < 0.5) return;
+      const ex = ox + d.x * len, ey = oy + d.y * len;
+      ctx.strokeStyle = ctx.fillStyle = color;
+      ctx.beginPath(); ctx.moveTo(ox, oy); ctx.lineTo(ex, ey); ctx.stroke();
+      const nx = -d.y, ny = d.x;
+      ctx.beginPath(); ctx.moveTo(ex, ey);
+      ctx.lineTo(ex - d.x * 7 + nx * 4, ey - d.y * 7 + ny * 4); ctx.lineTo(ex - d.x * 7 - nx * 4, ey - d.y * 7 - ny * 4); ctx.fill();
+      ctx.fillText(label, ex + d.x * 6 - 3, ey + d.y * 6 + 4);
+    };
+    // In a 3D view the axes foreshorten with the projection.
+    const k = (d: { len: number }) => (this.view.isPlan ? L : L * Math.min(1, d.len / 40));
+    draw(axes.x, '#e05a5a', 'X', k(axes.x));
+    draw(axes.y, '#5ccf74', 'Y', k(axes.y));
+    if (!this.view.isPlan) draw(axes.z, '#6f9bff', 'Z', k(axes.z));
+    ctx.fillStyle = '#d7dde3';
+    if (u.angle === 0 && u.origin.x === 0 && u.origin.y === 0) ctx.fillRect(ox - 3, oy - 3, 6, 6);
+    else { ctx.strokeStyle = '#d7dde3'; ctx.lineWidth = 1; ctx.strokeRect(ox - 3.5, oy - 3.5, 7, 7); }
+    ctx.restore();
+  }
+
+  // ─── ViewCube (CSS 3D; the controller writes its transform directly) ─────
+
+  private cubeKey = '';
+
+  private updateCube(): void {
+    const el = this.cubeEl;
+    if (!el) return;
+    const q = this.view.q;
+    const key = `${q.x},${q.y},${q.z},${q.w}`;
+    if (key === this.cubeKey) return;
+    this.cubeKey = key;
+    const r = this.view.right, u = this.view.up, b = this.view.back;
+    // CSS: x right, y down, z toward the viewer → rows (r, −u, b); matrix3d is column-major.
+    el.style.transform = `matrix3d(${r.x},${-u.x},${b.x},0, ${r.y},${-u.y},${b.y},0, ${r.z},${-u.z},${b.z},0, 0,0,0,1)`;
+  }
+
+  /** ViewCube drag → constrained orbit. */
+  cubeDrag(dx: number, dy: number, done: boolean): void {
+    if (!this.orbiting) { this.pushView(); this.orbiting = { last: { x: 0, y: 0 }, free: false }; }
+    this.anim = null;
+    this.view.orbit(dx, dy, false);
+    if (done) this.orbiting = null;
+    this.viewChanged();
+  }
+
+  // ─── Paper space ─────────────────────────────────────────────────────────
+
+  private layoutGeometry() {
+    const { width, height } = this.view;
+    const sheetW = 420, sheetH = 297;
+    const usableH = height - BOTTOM_RESERVED;
+    const k = Math.max(0.1, Math.min((width - 80) / sheetW, (usableH - 40) / sheetH));
+    const sx = Math.round((width - sheetW * k) / 2), sy = Math.round((usableH - sheetH * k) / 2);
+    const paper: Rect = { x: sx, y: sy, w: Math.round(sheetW * k), h: Math.round(sheetH * k) };
+    const shadow: Rect = { ...paper, x: sx + 5, y: sy + 5 };
+    const viewport: Rect = { x: Math.round(sx + 20 * k), y: Math.round(sy + 20 * k), w: Math.max(1, Math.round((sheetW - 40) * k)), h: Math.max(1, Math.round((sheetH - 70) * k)) };
+    const modelView = new View3();
+    modelView.width = viewport.w; modelView.height = viewport.h;
+    const ext = this.renderer?.extents3() ?? this.docExtents();
+    if (ext) modelView.fit(ext.min, ext.max, 0, 0.9);
+    return { k, sx, sy, sheetW, sheetH, frame: { shadow, paper, viewport, modelView } };
+  }
+
+  private drawLayoutOverlay(ctx: CanvasRenderingContext2D, L: ReturnType<ViewController['layoutGeometry']>, s: ViewSettings): void {
+    const { k, sx, sy, sheetW, sheetH } = L;
+    if (!this.renderer) {
+      ctx.fillStyle = '#ffffff'; ctx.fillRect(sx, sy, sheetW * k, sheetH * k);
+    }
+    // Printable area + title block (original layout, ISO 7200-style fields).
+    ctx.strokeStyle = '#000'; ctx.lineWidth = 1; ctx.setLineDash([4, 3]);
+    ctx.strokeRect(sx + 10 * k, sy + 10 * k, (sheetW - 20) * k, (sheetH - 20) * k);
+    ctx.setLineDash([]);
+    const tbW = 180 * k, tbH = 36 * k, tbX = sx + (sheetW - 10) * k - tbW, tbY = sy + (sheetH - 10) * k - tbH;
+    ctx.strokeRect(tbX, tbY, tbW, tbH);
+    ctx.beginPath(); ctx.moveTo(tbX, tbY + tbH / 2); ctx.lineTo(tbX + tbW, tbY + tbH / 2); ctx.moveTo(tbX + tbW * 0.6, tbY); ctx.lineTo(tbX + tbW * 0.6, tbY + tbH); ctx.stroke();
+    ctx.fillStyle = '#000'; ctx.font = `${Math.max(8, 4 * k)}px "Segoe UI", sans-serif`;
+    ctx.fillText(useTitle(), tbX + 4 * k, tbY + tbH / 2 - 5 * k);
+    ctx.fillText(`${s.layout} · ISO A3 · Scale to fit`, tbX + 4 * k, tbY + tbH - 5 * k);
+    ctx.fillText('OpenCAD', tbX + tbW * 0.6 + 4 * k, tbY + tbH / 2 - 5 * k);
+    const v = L.frame.viewport;
+    ctx.strokeRect(v.x + 0.5, v.y + 0.5, v.w, v.h);
+    this.overlay!.style.cursor = 'default';
+  }
+}
+
+let titleGetter: () => string = () => 'Drawing1';
+export const setTitleGetter = (fn: () => string) => { titleGetter = fn; };
+const useTitle = () => titleGetter();
+
+/** Grip locations: endpoints, midpoints, centers, quadrants, vertices. */
+export const gripPoints = (e: CadEntity): Vec2[] => {
+  switch (e.type) {
+    case 'LINE': return [e.start, { x: (e.start.x + e.end.x) / 2, y: (e.start.y + e.end.y) / 2 }, e.end];
+    case 'CIRCLE': return [e.center, ...[0, 1, 2, 3].map((k) => polar(e.center, (k * Math.PI) / 2, e.radius))];
+    case 'ARC': return [e.center, polar(e.center, e.startAngle, e.radius), polar(e.center, e.startAngle + normAngle(e.endAngle - e.startAngle) / 2, e.radius), polar(e.center, e.endAngle, e.radius)];
+    case 'LWPOLYLINE': return e.vertices;
+    case 'POINT': return [e.position];
+    case 'TEXT': return [e.position];
+    case 'ELLIPSE': return [e.center];
+    case 'RAY': case 'XLINE': return [e.base];
+    case '3DSOLID': return [{ x: e.matrix[12]!, y: e.matrix[13]! }];
+  }
+};
+
+export { STANDARD_VIEW_DIRS };
