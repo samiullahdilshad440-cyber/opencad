@@ -1,5 +1,5 @@
 import {
-  BUILTIN_COMMANDS, CadDocument, CommandEngine, SOLID_COMMANDS, type CommandDefinition, type CommandHost, type DocumentSnapshot, type EngineState, type Handle,
+  ANNOTATE_COMMANDS, BUILTIN_COMMANDS, CadDocument, CommandEngine, SOLID_COMMANDS, type CommandDefinition, type CommandHost, type DocumentSnapshot, type EngineState, type Handle,
   type VisualStyleName,
 } from '@opencad/cad-core';
 import { create } from 'zustand';
@@ -80,7 +80,7 @@ export const registerUiCommands = (...defs: CommandDefinition[]) => {
 };
 
 const createEngine = (doc: CadDocument) => {
-  const engine = new CommandEngine(doc, host).register(...BUILTIN_COMMANDS, ...SOLID_COMMANDS);
+  const engine = new CommandEngine(doc, host).register(...BUILTIN_COMMANDS, ...SOLID_COMMANDS, ...ANNOTATE_COMMANDS);
   // LAYER without dash opens the palette; -LAYER keeps the command-line version.
   const builtinLayer = BUILTIN_COMMANDS.find((c) => c.name === 'LAYER')!;
   engine.register({

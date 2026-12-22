@@ -43,6 +43,7 @@ export const SolidShapeSchema = z.discriminatedUnion('kind', [
     topRadius: z.number().finite().min(0).lt(1e12), height: dim, rotation: finite,
   }),
   z.object({ kind: z.literal('TORUS'), radius, tubeRadius: radius }),
+  z.object({ kind: z.literal('PRISM'), profile: z.array(z.object({ x: finite, y: finite })).min(3).max(100_000), height: dim }),
 ]);
 
 export const EntitySchema = z.discriminatedUnion('type', [

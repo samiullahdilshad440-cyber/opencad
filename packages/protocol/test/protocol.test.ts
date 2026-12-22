@@ -13,6 +13,21 @@ describe('protocol schemas', () => {
     expect(DocumentSnapshotSchema.safeParse(doc.toJSON()).success).toBe(true);
   });
 
+  it('accepts the drafting commands added for architectural work (UNITS, TEXT, DIMLINEAR, EXTRUDE)', () => {
+    const { doc, engine } = createSession();
+    const ops: unknown[] = [];
+    doc.subscribe((batch) => ops.push(...batch));
+    for (const t of [
+      'UNITS', 'Architectural', '4', 'ELEVATION', `10'6"`, 'PLINE', '0,0', `30',0`, `30',10'`, `10',10'`, `10',30'`, `0,30'`, 'C',
+      'EXTRUDE', 'L', '', `10'`, 'TEXT', '0,0', `9"`, '0', 'KITCHEN', '', 'DIMLINEAR', '0,0', `13'6",0`, `6',-2'`,
+    ]) engine.submitText(t);
+    const bad = ops.filter((op) => !DocOpSchema.safeParse(op).success);
+    expect(bad).toEqual([]);
+    const snap = doc.toJSON();
+    expect(snap.entities.some((e) => e.type === '3DSOLID' && e.shape.kind === 'PRISM')).toBe(true);
+    expect(DocumentSnapshotSchema.safeParse(snap).success).toBe(true);
+  });
+
   it('rejects malformed / hostile entities', () => {
     const bad = { handle: '1g', type: 'CIRCLE', layer: '0', color: { kind: 'aci', index: 256 }, linetype: 'ByLayer', lineweight: -1, transparency: -1, space: 'model', center: { x: 0, y: 0 }, radius: -5 };
     expect(EntitySchema.safeParse(bad).success).toBe(false);

@@ -38,7 +38,7 @@ export const KNOWN_COMMANDS: readonly string[] = [
     ...Object.values(DEFAULT_ALIASES),
     'RAY', 'U', 'UNDO', 'REDO', 'ORTHO', 'SNAP', 'GRID', 'ID', 'NEW', 'OPEN', 'SAVE', 'SAVEAS', 'PLOT',
     'BOX', 'CONE', 'SPHERE', 'PYRAMID', 'WEDGE', 'TORUS', 'SWEEP', 'LOFT', 'UCS', 'DXFOUT', 'DXFIN',
-    'SELECT', 'COPYCLIP', 'PASTECLIP', 'REGENALL',
+    'SELECT', 'COPYCLIP', 'PASTECLIP', 'REGENALL', 'SCRIPT', 'SETVAR',
   ]),
 ].sort();
 

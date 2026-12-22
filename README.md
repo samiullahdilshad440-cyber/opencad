@@ -33,6 +33,16 @@ pnpm --filter @opencad/api dev     # http://127.0.0.1:4000; runs with no Docker 
 pnpm --filter @opencad/worker dev  # only needed when REDIS_URL is set
 ```
 
+## Example: a 10 marla house from the command line
+
+[`examples/`](examples/README.md) has a 40' × 68' double-storey house: two plans with dimensions in feet-inches, plus an extruded 3D model. It is made entirely from typed commands. Run it with `SCRIPT`; `packages/cad-core/test/house.test.ts` checks it.
+
+Commands added for it:
+- **Units and variables:** `UNITS` (architectural feet-inch input and output), `SETVAR` (or type a variable name such as `ELEVATION` or `DIMSCALE`).
+- **Annotation:** `TEXT`, `DIMLINEAR`.
+- **3D:** `EXTRUDE` for closed profiles.
+- **Utilities:** `SCRIPT`, and wildcards in `-LAYER`.
+
 ## Phase 5: API, storage, jobs
 
 Run the web app and the API side by side and the **Sign in** button in the title bar works. Every backing service has a production adapter and a local fallback, so the API runs on a laptop with nothing installed:

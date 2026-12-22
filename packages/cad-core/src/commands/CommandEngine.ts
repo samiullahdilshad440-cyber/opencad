@@ -5,7 +5,8 @@ import { angleOf, dist, polar, type Vec2 } from '../math/vec';
 import { applyOrtho, OSNAP_OVERRIDES } from '../osnap/osnap';
 import { ucsFromSysvars, ucsToWorld, worldToUcs } from '../math/ucs';
 import { AliasRegistry } from './aliases';
-import { CoordParseError, formatNumber, parseCoordinate } from './coords';
+import { isSettableSysvar, setvarCommand } from './annotate';
+import { CoordParseError, formatNumber, parseCoordinate, parseLength } from './coords';
 import type {
   CommandContext, CommandDefinition, CommandGenerator, CommandHost, Keyword, PromptRequest, PromptResult,
 } from './types';
@@ -100,7 +101,13 @@ export class CommandEngine {
 
   /** Start a command by name or alias. Returns false if unknown. */
   run(input: string): boolean {
-    const r = this.aliases.resolve(input);
+    let r = this.aliases.resolve(input);
+    // Typing a system variable name runs SETVAR for it, as in AutoCAD.
+    if (!r && isSettableSysvar(input.trim())) {
+      const name = input.trim().toUpperCase();
+      if (!this.defs.has(name)) this.defs.set(name, setvarCommand(name));
+      r = { command: name, dash: false, transparent: true };
+    }
     if (!r) { this.print(`Unknown command "${input.trim().toUpperCase()}".  Press F1 for help.`); return false; }
     const def = this.defs.get(r.command);
     if (!def) { this.print(`${r.command} is not available yet in this build.`); return false; }
@@ -204,7 +211,7 @@ export class CommandEngine {
           return this.acceptPoint(r);
         }
         case 'distance': {
-          const n = Number(text);
+          const n = parseLength(text);
           if (Number.isFinite(n)) return this.step({ kind: 'number', value: n });
           const pt = this.parsePointText(text, p.base);
           if (pt && p.base) return this.step({ kind: 'number', value: dist(p.base, pt) });

@@ -1,4 +1,5 @@
 import { memo, useEffect, useRef } from 'react';
+import { unitsLabel } from '@opencad/cad-core';
 import { useUi, type LayoutName, type Toggles } from '../../state/store';
 import { view } from '../../cad/viewRef';
 
@@ -33,6 +34,7 @@ export const StatusBar = memo(function StatusBar() {
   const set = useUi((s) => s.set);
   const selection = useUi((s) => s.selection.length);
   const workspace = useUi((s) => s.workspace);
+  const units = useUi((s) => (void s.docVersion, unitsLabel(s.doc.sysvars)));
   // Hand the readout node to the controller: it is updated on pointer move without React.
   useEffect(() => { view.coordsEl = coordsRef.current; return () => { view.coordsEl = null; }; }, []);
   return (
@@ -50,7 +52,7 @@ export const StatusBar = memo(function StatusBar() {
       <div className="flex-1" />
       {selection > 0 && <span className="text-ink-dim text-[11px]">{selection} selected</span>}
       <span className="text-ink-dim text-[11px] px-1" title="Annotation scale">1:1</span>
-      <span className="text-ink-dim text-[11px] px-1" title="Units (UNITS)">Decimal · mm</span>
+      <span className="text-ink-dim text-[11px] px-1" title="Units (UNITS)">{units}</span>
       <select aria-label="Workspace switching" value={workspace} className="bg-transparent text-ink-dim text-[11px] outline-none hover:text-ink"
         onChange={(e) => { set('workspace', e.target.value as never); set('ribbonTab', 'Home'); }}>
         <option>Drafting & Annotation</option><option>3D Modeling</option>

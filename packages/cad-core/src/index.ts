@@ -19,6 +19,7 @@ export * from './commands/coords';
 export * from './commands/CommandEngine';
 export * from './commands/builtins';
 export * from './commands/builtins3d';
+export * from './commands/annotate';
 export * from './entities/style';
 export * from './math/mat4';
 export * from './math/ucs';
@@ -28,11 +29,12 @@ import { CadDocument } from './document/CadDocument';
 import { CommandEngine } from './commands/CommandEngine';
 import { BUILTIN_COMMANDS } from './commands/builtins';
 import { SOLID_COMMANDS } from './commands/builtins3d';
+import { ANNOTATE_COMMANDS } from './commands/annotate';
 import type { CommandHost } from './commands/types';
 
 /** Convenience: a document plus an engine with every built-in command registered. */
 export const createSession = (host: CommandHost = {}) => {
   const doc = new CadDocument();
-  const engine = new CommandEngine(doc, host).register(...BUILTIN_COMMANDS, ...SOLID_COMMANDS);
+  const engine = new CommandEngine(doc, host).register(...BUILTIN_COMMANDS, ...SOLID_COMMANDS, ...ANNOTATE_COMMANDS);
   return { doc, engine };
 };

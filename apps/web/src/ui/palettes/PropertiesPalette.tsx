@@ -1,6 +1,6 @@
 import { memo, useState } from 'react';
 import {
-  deg2rad, entityLength, formatNumber, mat4Det3, normAngle, rad2deg, shapeVolume, type CadEntity, type Color, type EntityType,
+  deg2rad, entityLength, unitsLabel, formatNumber, mat4Det3, normAngle, rad2deg, shapeVolume, type CadEntity, type Color, type EntityType,
 } from '@opencad/cad-core';
 import { colorLabel, LINEWEIGHTS, lineweightLabel, STANDARD_COLORS } from '../../cad/colors';
 import { editEntities, applyProp } from '../../state/actions';
@@ -229,7 +229,7 @@ export const PropertiesPalette = memo(function PropertiesPalette() {
         )}
         {ents.length === 0 && (
           <Section title="View">
-            <Field label="Units"><span className="px-1">Decimal (mm)</span></Field>
+            <Field label="Units"><span className="px-1">{unitsLabel(doc.sysvars, ', ')}</span></Field>
             <Field label="Objects"><span className="px-1">{doc.entities.size}</span></Field>
             <Field label="Layers"><span className="px-1">{doc.layers.size}</span></Field>
           </Section>

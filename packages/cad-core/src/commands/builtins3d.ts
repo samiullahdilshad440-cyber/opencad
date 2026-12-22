@@ -1,4 +1,8 @@
-import type { SolidEntity } from '../entities/types';
+import { ellipsePoint } from '../entities/geometry';
+import type { CadEntity, SolidEntity } from '../entities/types';
+import { bulgeToPrim } from '../math/primitives';
+import { polar as polarPt } from '../math/vec';
+import { selectObjects } from './builtins';
 import { mat4Multiply, mat4Translation, type Mat4 } from '../math/mat4';
 import { circumcenter } from '../math/primitives';
 import { isWorldUcs, ucsFromSysvars, ucsToWorld, worldToUcs, type Ucs } from '../math/ucs';
@@ -26,8 +30,62 @@ const placement = (origin: Vec2, z: number, ucs: Ucs): Mat4 => {
   return mat4Multiply(mat4Translation(origin.x, origin.y, z), rot);
 };
 
+/** New solids sit on the current ELEVATION (base z), like AutoCAD's ELEVATION sysvar for new objects. */
+const elevation = (ctx: CommandContext) => { const z = ctx.doc.sysvars.ELEVATION; return typeof z === 'number' && Number.isFinite(z) ? z : 0; };
 const addSolid = (ctx: CommandContext, shape: SolidShape, matrix: Mat4) =>
-  ctx.doc.addEntity({ type: '3DSOLID', shape, matrix } as Omit<SolidEntity, keyof import('../entities/types').EntityBase>);
+  ctx.doc.addEntity({ type: '3DSOLID', shape, matrix: mat4Multiply(mat4Translation(0, 0, elevation(ctx)), matrix) } as Omit<SolidEntity, keyof import('../entities/types').EntityBase>);
+
+/** Closed profile of an entity in WCS (bulges/arcs tessellated), or null when it can't be extruded. */
+const profileOf = (e: CadEntity): Vec2[] | { circle: Vec2; r: number } | null => {
+  if (e.type === 'CIRCLE') return { circle: e.center, r: e.radius };
+  if (e.type === 'ELLIPSE') {
+    if (Math.abs(Math.abs(e.endParam - e.startParam) - Math.PI * 2) > 1e-9 && Math.abs(e.endParam - e.startParam) > 1e-9) return null;
+    return Array.from({ length: 64 }, (_, i) => ellipsePoint(e, (i * Math.PI * 2) / 64));
+  }
+  if (e.type !== 'LWPOLYLINE') return null;
+  const vs = e.vertices;
+  const first = vs[0], last = vs[vs.length - 1];
+  const closed = e.closed || (!!first && !!last && vs.length > 2 && dist(first, last) < 1e-9);
+  if (!closed || vs.length < 3) return null;
+  const out: Vec2[] = [];
+  for (let i = 0; i < vs.length; i++) {
+    const a = vs[i]!, b = vs[(i + 1) % vs.length]!;
+    out.push({ x: a.x, y: a.y });
+    if (Math.abs(a.bulge) < 1e-12) continue;
+    // Arc segment a→b: sweep = 4·atan(bulge), positive = CCW.
+    const pr = bulgeToPrim(a, b, a.bulge);
+    if (pr.kind !== 'arc') continue;
+    const sweep = 4 * Math.atan(a.bulge), a0 = Math.atan2(a.y - pr.c.y, a.x - pr.c.x);
+    const n = Math.max(2, Math.ceil(Math.abs(sweep) / (Math.PI / 16)));
+    for (let k = 1; k < n; k++) out.push(polarPt(pr.c, a0 + (sweep * k) / n, pr.r));
+  }
+  return out;
+};
+
+const EXTRUDE: CommandDefinition = {
+  name: 'EXTRUDE',
+  *run(ctx) {
+    ctx.print(`Current wire frame density:  ISOLINES=${(ctx.doc.sysvars.ISOLINES as number) ?? 4}, Closed profiles creation mode = Solid`);
+    const hs = yield* selectObjects(ctx, 'Select objects to extrude');
+    if (!hs.length) return;
+    const profiles = hs.map((h) => [h, profileOf(ctx.doc.require(h))] as const).filter((x) => x[1] !== null);
+    if (profiles.length < hs.length) ctx.print(`${hs.length - profiles.length} object(s) skipped: only closed polylines, rectangles, polygons, circles and ellipses can be extruded.`);
+    if (!profiles.length) return;
+    const h = yield* heightInput(ctx, ctx.doc.require(profiles[0]![0]).type === 'CIRCLE' ? (profiles[0]![1] as { circle: Vec2 }).circle : (profiles[0]![1] as Vec2[])[0]!);
+    if (h === null) return;
+    const ident: Mat4 = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+    for (const [handle, p] of profiles) {
+      const src = ctx.doc.require(handle);
+      const props = { layer: src.layer, color: src.color, linetype: src.linetype, lineweight: src.lineweight, transparency: src.transparency };
+      const shape: SolidShape = Array.isArray(p) ? { kind: 'PRISM', profile: p, height: h } : { kind: 'CYLINDER', radius: (p as { r: number }).r, height: h };
+      const m = Array.isArray(p) ? ident : mat4Translation((p as { circle: Vec2 }).circle.x, (p as { circle: Vec2 }).circle.y, 0);
+      ctx.doc.addEntity({ type: '3DSOLID', shape, matrix: mat4Multiply(mat4Translation(0, 0, elevation(ctx)), m) } as Omit<SolidEntity, keyof import('../entities/types').EntityBase>, props);
+      // DELOBJ: 0 keeps the profile; AutoCAD's default (3) deletes it.
+      if (((ctx.doc.sysvars.DELOBJ as number | undefined) ?? 3) !== 0) ctx.doc.deleteEntity(handle);
+    }
+    ctx.print(`${profiles.length} solid(s) created.`);
+  },
+};
 
 const positive = (v: number, what = 'Value') => { if (!(Math.abs(v) > 1e-12)) throw new Error(`${what} must be nonzero.`); return v; };
 
@@ -415,5 +473,5 @@ const UCS: CommandDefinition = {
 export const SOLID_COMMANDS: CommandDefinition[] = [
   boxLike('BOX'), boxLike('WEDGE'), CYLINDER, CONE, SPHERE, PYRAMID, TORUS,
   VSCURRENT, viewCommand('-VIEW'), viewCommand('VIEW'), orbit('3DORBIT', false), orbit('3DFORBIT', true), PLAN,
-  PERSPECTIVE, LTSCALE, ISOLINES, UCS,
+  PERSPECTIVE, LTSCALE, ISOLINES, UCS, EXTRUDE,
 ];

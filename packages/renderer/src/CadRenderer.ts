@@ -564,7 +564,7 @@ export class CadRenderer {
       const c = effectiveColor(e, doc.layers);
       const mesh = this.addMesh(this.faceGeometry(e.shape), this.faceMaterial(mode, colorRgb(c), isAci7(c)), ORDER.faces);
       mesh.userData.solid = e;
-      if (silhouettes && e.shape.kind !== 'BOX' && e.shape.kind !== 'WEDGE' && e.shape.kind !== 'PYRAMID') {
+      if (silhouettes && e.shape.kind !== 'BOX' && e.shape.kind !== 'WEDGE' && e.shape.kind !== 'PYRAMID' && e.shape.kind !== 'PRISM') {
         const hull = new THREE.Mesh(mesh.geometry, this.silhouetteMaterial(colorRgb(c), isAci7(c)));
         hull.matrixAutoUpdate = false;
         hull.frustumCulled = false;
@@ -842,6 +842,27 @@ export class CadRenderer {
   }
 
   private extCache: { version: number; doc: CadDocument | null; value: { min: Vec3; max: Vec3 } | null } | null = null;
+
+  /**
+   * Extents of what is drawn (layers on and thawed, no RAY/XLINE), for Zoom
+   * Extents. Computed from the document, so it is current even while chunks
+   * are still being rebuilt after a large edit.
+   */
+  visibleExtents3(): { min: Vec3; max: Vec3 } | null {
+    const doc = this.doc;
+    if (!doc) return null;
+    const isolines = (doc.sysvars.ISOLINES as number) ?? 4;
+    let x0 = Infinity, y0 = Infinity, z0 = Infinity, x1 = -Infinity, y1 = -Infinity, z1 = -Infinity;
+    for (const e of doc.entities.values()) {
+      if (e.type === 'RAY' || e.type === 'XLINE' || !this.isVisible(e)) continue;
+      const b = doc.index.bboxOf(e.handle);
+      if (!b) continue;
+      const [a, c] = e.type === '3DSOLID' ? (this.solidZ.get(e.handle) ?? entityZRange(e, isolines)) : [0, 0];
+      x0 = Math.min(x0, b.minX); y0 = Math.min(y0, b.minY); z0 = Math.min(z0, a);
+      x1 = Math.max(x1, b.maxX); y1 = Math.max(y1, b.maxY); z1 = Math.max(z1, c);
+    }
+    return Number.isFinite(x0) ? { min: v3(x0, y0, z0), max: v3(x1, y1, z1) } : null;
+  }
 
   private computeExtents3(): { min: Vec3; max: Vec3 } | null {
     const ext = this.doc?.index.extents();

@@ -7,6 +7,8 @@ missing or under-specified; they are now part of the plan.
 - **Large-coordinate precision.** Real drawings sit at survey coordinates (e.g. 500000,4200000). GPU floats are 32-bit, so the renderer must use *relative-to-eye* (RTE) rendering: subtract the view origin in float64 on the CPU before upload. Without it, lines jitter at zoom. *(Done: per-chunk origins + float64 view-target offset in `CadRenderer`)*
 - **Global tolerance policy.** One `EPS` (cad-core `math/vec.ts`), used consistently by intersection, trim and snap code.
 - **Real 3D solids need a B-rep kernel.** Three.js meshes cannot do accurate UNION/SUBTRACT/FILLET on solids. Plan: **OpenCascade.js (WASM)** in a Web Worker for BOX…TORUS, EXTRUDE, REVOLVE, SWEEP, LOFT, PRESSPULL and booleans. Use mesh CSG only for previews. *(Phase 4 ships parametric primitives (`3DSOLID` = shape + 4×4 matrix) tessellated by `cad-core/solids/mesh.ts`. B-rep booleans are still to do.)*
+- **Extrusions.** `EXTRUDE` makes a `PRISM` solid: a closed profile, ear-clip triangulated, any winding. Profiles with holes, and making openings by `SUBTRACT`, wait for the B-rep kernel. Until then, walls with openings are pieced together (see examples/README.md).
+- **Dimensions and text.** `DIMLINEAR` currently creates exploded geometry, and `TEXT` is left-justified only. Associative DIMENSION entities, DIMSTYLE and text justification come next.
 - **Tilted UCS.** Phase 4's UCS is restricted to the XY plane (origin + Z rotation). Full 3D UCS (ZA, X/Y rotation, Face, Object) needs 3D entity coordinates, which are planned together with the B-rep kernel.
 - **Entity handles = DXF hex handles**, so DXF round-trips keep references stable.
 

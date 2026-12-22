@@ -294,7 +294,7 @@ export const writeDxf = (snap: DocumentSnapshot): WriteResult => {
   const out: string[] = [];
   const g = (code: number, value: string | number) => { out.push(String(code), typeof value === 'number' ? (Number.isInteger(value) && code >= 60 && code < 100 ? String(value) : num(value)) : value); };
   const warnings: string[] = [];
-  let infinite = 0;
+  let infinite = 0, solids = 0;
 
   const usedLt = new Set<string>(['CONTINUOUS']);
   for (const l of snap.layers) usedLt.add(l.linetype.toUpperCase());
@@ -346,12 +346,13 @@ export const writeDxf = (snap: DocumentSnapshot): WriteResult => {
             ext(poly[k]!, poly[k + 1]!);
           }
         }
-        warnings.push('3D solids were exported as edge lines (R12 DXF cannot store solids).');
+        solids++;
         break;
       }
       case 'RAY': case 'XLINE': infinite++; break;
     }
   }
+  if (solids) warnings.push(`${solids} × 3D solids were exported as edge lines (R12 DXF cannot store solids).`);
   if (infinite) warnings.push(`${infinite} × rays/construction lines were skipped (not part of R12 DXF).`);
   const body = out.splice(0);
   if (!(minX <= maxX)) { minX = minY = 0; maxX = maxY = 0; }

@@ -611,7 +611,14 @@ const LAYER: CommandDefinition = {
       if (r.value === '?') { for (const l of ctx.doc.layers.values()) ctx.print(`  ${l.name}  ${l.on ? 'On' : 'Off'}  ${l.frozen ? 'Frozen' : 'Thawed'}  ${l.locked ? 'Locked' : ''}`); continue; }
       const n = yield { type: 'string', message: r.value === 'New' || r.value === 'Make' ? 'Enter name for new layer' : 'Enter name of layer(s)' };
       if (n.kind !== 'string' || !n.value) continue;
-      const names = n.value.split(',').map((s) => s.trim()).filter(Boolean);
+      // Wildcards (*, ?) match existing layers, as in AutoCAD ("A-*").
+      const names = n.value.split(',').map((s) => s.trim()).filter(Boolean).flatMap((pat) => {
+        if (!/[*?]/.test(pat) || r.value === 'New' || r.value === 'Make') return [pat];
+        const re = new RegExp(`^${pat.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.')}$`, 'i');
+        const hits = [...ctx.doc.layers.keys()].filter((l) => re.test(l));
+        if (!hits.length) ctx.print(`No matching layer for "${pat}".`);
+        return hits;
+      });
       for (const name of names) {
         switch (r.value) {
           case 'New': if (!ctx.doc.layers.has(name)) ctx.doc.addLayer(name); break;

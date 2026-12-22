@@ -18,7 +18,9 @@ export type SolidShape =
   | { kind: 'CONE'; radius: number; topRadius: number; height: number }
   | { kind: 'SPHERE'; radius: number }
   | { kind: 'PYRAMID'; sides: number; radius: number; topRadius: number; height: number; rotation: number }
-  | { kind: 'TORUS'; radius: number; tubeRadius: number };
+  | { kind: 'TORUS'; radius: number; tubeRadius: number }
+  /** EXTRUDE of a closed planar profile (local XY, any simple polygon, either winding). */
+  | { kind: 'PRISM'; profile: { x: number; y: number }[]; height: number };
 
 export interface SolidMesh {
   /** xyz triples. */
@@ -142,11 +144,97 @@ const revolvedFrustum = (b: Builder, r0: number, r1: number, h: number, segs: nu
   }
 };
 
+/** Signed area (positive = CCW). */
+export const polygonArea = (p: readonly { x: number; y: number }[]): number => {
+  let a = 0;
+  for (let i = 0; i < p.length; i++) { const q = p[i]!, r = p[(i + 1) % p.length]!; a += q.x * r.y - r.x * q.y; }
+  return a / 2;
+};
+
+/** Ear-clipping triangulation of a simple CCW polygon → index triples. */
+export const triangulate = (p: readonly { x: number; y: number }[]): number[] => {
+  const idx = p.map((_, i) => i);
+  const out: number[] = [];
+  const cross = (a: number, b: number, c: number) =>
+    (p[b]!.x - p[a]!.x) * (p[c]!.y - p[a]!.y) - (p[b]!.y - p[a]!.y) * (p[c]!.x - p[a]!.x);
+  const inTri = (q: number, a: number, b: number, c: number) =>
+    cross(a, b, q) >= -1e-12 && cross(b, c, q) >= -1e-12 && cross(c, a, q) >= -1e-12;
+  let guard = idx.length * idx.length + 10;
+  while (idx.length > 3 && guard-- > 0) {
+    let clipped = false;
+    for (let i = 0; i < idx.length; i++) {
+      const a = idx[(i + idx.length - 1) % idx.length]!, b = idx[i]!, c = idx[(i + 1) % idx.length]!;
+      if (cross(a, b, c) <= 1e-12) continue; // reflex or collinear
+      let ear = true;
+      for (const q of idx) {
+        if (q === a || q === b || q === c) continue;
+        if (inTri(q, a, b, c) && !(p[q]!.x === p[b]!.x && p[q]!.y === p[b]!.y)) { ear = false; break; }
+      }
+      if (!ear) continue;
+      out.push(a, b, c);
+      idx.splice(i, 1);
+      clipped = true;
+      break;
+    }
+    if (!clipped) {
+      // Collinear runs: drop a zero-area vertex, else give up gracefully (fan).
+      const k = idx.findIndex((b, i) => Math.abs(cross(idx[(i + idx.length - 1) % idx.length]!, b, idx[(i + 1) % idx.length]!)) <= 1e-12);
+      if (k >= 0) { idx.splice(k, 1); continue; }
+      for (let i = 1; i < idx.length - 1; i++) out.push(idx[0]!, idx[i]!, idx[i + 1]!);
+      return out;
+    }
+  }
+  if (idx.length === 3) out.push(idx[0]!, idx[1]!, idx[2]!);
+  return out;
+};
+
+/** Clean a profile: drop repeated points (and a closing duplicate), make it CCW. */
+export const normalizeProfile = (pts: readonly { x: number; y: number }[]): { x: number; y: number }[] => {
+  const out: { x: number; y: number }[] = [];
+  for (const q of pts) {
+    const l = out[out.length - 1];
+    if (!l || Math.hypot(l.x - q.x, l.y - q.y) > 1e-9) out.push({ x: q.x, y: q.y });
+  }
+  while (out.length > 1 && Math.hypot(out[0]!.x - out[out.length - 1]!.x, out[0]!.y - out[out.length - 1]!.y) <= 1e-9) out.pop();
+  return polygonArea(out) < 0 ? out.reverse() : out;
+};
+
+const prism = (b: Builder, profile: { x: number; y: number }[], h: number): void => {
+  const pts = normalizeProfile(profile);
+  const n = pts.length;
+  if (n < 3) return;
+  const [z0, z1] = h >= 0 ? [0, h] : [h, 0];
+  const tris = triangulate(pts);
+  // Bottom (normal -z: reverse winding) and top (+z).
+  const bot = pts.map((q) => b.vertex(v(q.x, q.y, z0), v(0, 0, -1)));
+  for (let i = 0; i < tris.length; i += 3) b.indices.push(bot[tris[i]!]!, bot[tris[i + 2]!]!, bot[tris[i + 1]!]!);
+  const top = pts.map((q) => b.vertex(v(q.x, q.y, z1), v(0, 0, 1)));
+  for (let i = 0; i < tris.length; i += 3) b.indices.push(top[tris[i]!]!, top[tris[i + 1]!]!, top[tris[i + 2]!]!);
+  // Sides: CCW profile ⇒ outward normal of edge (a→b) is (dy, -dx).
+  for (let i = 0; i < n; i++) {
+    const a = pts[i]!, c = pts[(i + 1) % n]!;
+    const l = Math.hypot(c.x - a.x, c.y - a.y);
+    const nn = v((c.y - a.y) / l, -(c.x - a.x) / l, 0);
+    const i0 = b.vertex(v(a.x, a.y, z0), nn), i1 = b.vertex(v(c.x, c.y, z0), nn);
+    const i2 = b.vertex(v(c.x, c.y, z1), nn), i3 = b.vertex(v(a.x, a.y, z1), nn);
+    b.indices.push(i0, i1, i2, i0, i2, i3);
+  }
+  b.edge(pts.map((q) => v(q.x, q.y, z0)), true);
+  b.edge(pts.map((q) => v(q.x, q.y, z1)), true);
+  // Vertical edges only at real corners (not along collinear runs).
+  for (let i = 0; i < n; i++) {
+    const a = pts[(i + n - 1) % n]!, q = pts[i]!, c = pts[(i + 1) % n]!;
+    const turn = (q.x - a.x) * (c.y - q.y) - (q.y - a.y) * (c.x - q.x);
+    if (Math.abs(turn) > 1e-9 * (Math.hypot(q.x - a.x, q.y - a.y) * Math.hypot(c.x - q.x, c.y - q.y) || 1)) b.edge([v(q.x, q.y, z0), v(q.x, q.y, z1)]);
+  }
+};
+
 export const solidMesh = (shape: SolidShape, opts: MeshOptions = {}): SolidMesh => {
   const segs = Math.max(8, Math.round(opts.segments ?? 48));
   const iso = Math.max(0, Math.round(opts.isolines ?? 4));
   const b = new Builder();
   switch (shape.kind) {
+    case 'PRISM': prism(b, shape.profile, shape.height); break;
     case 'BOX': {
       const { length: l, width: w, height: h } = shape;
       const bottom = [v(0, 0, 0), v(l, 0, 0), v(l, w, 0), v(0, w, 0)];
@@ -269,5 +357,6 @@ export const shapeVolume = (s: SolidShape): number => {
       return (Math.abs(s.height) * (a0 + a1 + Math.sqrt(a0 * a1))) / 3;
     }
     case 'TORUS': return 2 * Math.PI ** 2 * s.radius * s.tubeRadius ** 2;
+    case 'PRISM': return Math.abs(polygonArea(s.profile) * s.height);
   }
 };

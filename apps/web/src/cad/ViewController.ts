@@ -1,5 +1,5 @@
 import {
-  angleOf, applyOrtho, applyPolar, bboxAround, containsBBox, dist, entityBBox, entityDistance, formatNumber,
+  angleOf, applyOrtho, applyPolar, bboxAround, containsBBox, dist, entityBBox, entityDistance, formatLength, formatNumber,
   intersect, intersectsBBox, normAngle, OsnapMode, polar, rad2deg, resolveOsnap, segment, snapToGrid, toPrims,
   translation, ucsFromSysvars, ucsToWorld, worldToUcs,
   type BBox, type CadDocument, type CadEntity, type CommandEngine, type Handle, type SnapCandidate, type StandardView,
@@ -203,15 +203,22 @@ export class ViewController {
     const tmp = new View3();
     tmp.width = this.view.width; tmp.height = this.view.height;
     tmp.restore(from.snapshot());
-    const ext = this.renderer?.extents3() ?? this.docExtents();
+    const ext = this.renderer?.visibleExtents3() ?? this.docExtents();
     if (!ext) { tmp.target = v3(150, 100); tmp.scale = 0.5; return tmp.snapshot(); }
     tmp.fit(ext.min, ext.max, BOTTOM_RESERVED);
     return tmp.snapshot();
   }
 
+  /** XY extents of visible (on, thawed) finite objects, straight from the document. */
   private docExtents(): { min: Vec3; max: Vec3 } | null {
-    const e = this.doc.index.extents();
-    return e ? { min: v3(e.minX, e.minY), max: v3(e.maxX, e.maxY) } : null;
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (const e of this.doc.entities.values()) {
+      if (e.type === 'RAY' || e.type === 'XLINE' || !this.doc.isVisible(e)) continue;
+      const b = this.doc.index.bboxOf(e.handle);
+      if (!b) continue;
+      x0 = Math.min(x0, b.minX); y0 = Math.min(y0, b.minY); x1 = Math.max(x1, b.maxX); y1 = Math.max(y1, b.maxY);
+    }
+    return Number.isFinite(x0) ? { min: v3(x0, y0), max: v3(x1, y1) } : null;
   }
 
   zoomExtents(): void {
@@ -575,7 +582,9 @@ export class ViewController {
     const ucs = this.ucs();
     const p = pw && worldToUcs(ucs, pw);
     const prec = this.doc.sysvars.LUPREC as number;
-    if (this.coordsEl && p) this.coordsEl.textContent = `${formatNumber(p.x, prec)}, ${formatNumber(p.y, prec)}, ${formatNumber(0, prec)}`;
+    const lu = this.doc.sysvars.LUNITS as number;
+    const L = (v: number) => formatLength(v, lu, prec);
+    if (this.coordsEl && p) this.coordsEl.textContent = `${L(p.x)}, ${L(p.y)}, ${L(0)}`;
     const dyn = this.dynEl;
     if (!dyn) return;
     const st = this.engine.state;
@@ -589,12 +598,12 @@ export class ViewController {
     msg.textContent = st.prompt ? st.prompt.message : '';
     msg.style.display = st.prompt ? '' : 'none';
     if (pw && p && base && this.wantsPoint()) {
-      f1.textContent = formatNumber(dist(base, pw), prec);
+      f1.textContent = L(dist(base, pw));
       f2.textContent = `${formatNumber(rad2deg(normAngle(angleOf(base, pw) - ucs.angle)), 0)}°`;
       f1.style.display = f2.style.display = '';
     } else if (p && this.wantsPoint()) {
-      f1.textContent = formatNumber(p.x, prec);
-      f2.textContent = formatNumber(p.y, prec);
+      f1.textContent = L(p.x);
+      f2.textContent = L(p.y);
       f1.style.display = f2.style.display = '';
     } else {
       f1.style.display = f2.style.display = 'none';
@@ -903,7 +912,7 @@ export class ViewController {
     const viewport: Rect = { x: Math.round(sx + 20 * k), y: Math.round(sy + 20 * k), w: Math.max(1, Math.round((sheetW - 40) * k)), h: Math.max(1, Math.round((sheetH - 70) * k)) };
     const modelView = new View3();
     modelView.width = viewport.w; modelView.height = viewport.h;
-    const ext = this.renderer?.extents3() ?? this.docExtents();
+    const ext = this.renderer?.visibleExtents3() ?? this.docExtents();
     if (ext) modelView.fit(ext.min, ext.max, 0, 0.9);
     return { k, sx, sy, sheetW, sheetH, frame: { shadow, paper, viewport, modelView } };
   }
