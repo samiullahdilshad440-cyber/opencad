@@ -9,13 +9,14 @@ A free, browser-based 2D/3D CAD app for students following AutoCAD-style tutoria
 ```
 apps/
   web/        React 19 + Vite shell (Phase 3)
-  api/        Fastify REST API (skeleton; full build in Phase 5)
-  worker/     BullMQ export/convert worker (Phase 5)
+  api/        Fastify REST API: auth, projects, versioned snapshots, RBAC, rate limits, jobs (Phase 5)
+  worker/     Export/import job processors, object storage, BullMQ worker (Phase 5)
 packages/
   cad-core/   Pure-TS kernel: entities, R-tree, OSNAP, command engine, undo/redo, modify solvers
   protocol/   Zod schemas: entities, doc ops, WebSocket messages, REST contracts
   renderer/   WebGL2/three.js renderer: chunked GPU batches, View3 camera, visual styles, 3D picking (Phase 4)
-infra/        docker-compose (Postgres 16, Redis 7, MinIO) + bootstrap SQL
+  cad-io/     DXF read/write, SVG and PDF writers; pure TS, runs in the browser and the worker (Phase 5)
+infra/        docker-compose (Postgres 16, Redis 7, MinIO)
 docs/         SPEC-ADDENDUM.md: gaps found in the original brief
 ```
 
@@ -27,9 +28,51 @@ pnpm test          # all unit tests (turbo builds dependencies first)
 pnpm typecheck
 pnpm build
 pnpm infra:up      # Postgres, Redis, MinIO (needs Docker)
-pnpm --filter @opencad/web dev   # http://localhost:5174 (PORT env overrides)
-pnpm --filter @opencad/api dev
+pnpm --filter @opencad/web dev     # http://localhost:5174 (PORT env overrides); proxies /v1 to the API
+pnpm --filter @opencad/api dev     # http://127.0.0.1:4000; runs with no Docker at all (see below)
+pnpm --filter @opencad/worker dev  # only needed when REDIS_URL is set
 ```
+
+## Phase 5: API, storage, jobs
+
+Run the web app and the API side by side and the **Sign in** button in the title bar works. Every backing service has a production adapter and a local fallback, so the API runs on a laptop with nothing installed:
+
+| Concern | Production (env set) | Local fallback |
+|---|---|---|
+| Database | Postgres (`DATABASE_URL`) | Embedded Postgres via PGlite in `apps/api/.data/pg` |
+| Rate limits + cache | Redis (`REDIS_URL`) | In memory, same token-bucket algorithm |
+| Objects (snapshots, exports, uploads) | S3/MinIO (`S3_BUCKET`, presigned URLs) | `apps/api/.data/objects`, HMAC-signed `/v1/files` links |
+| Jobs | BullMQ + `apps/worker` processes (`REDIS_URL`) | Same processors, run in the API process |
+
+Production refuses to start without `DATABASE_URL`, `REDIS_URL`, `S3_BUCKET` and 32+ character secrets.
+
+- **Auth.** E-mail + password (scrypt). The access JWT lasts 15 minutes and lives only in memory. The refresh token is an HttpOnly, SameSite=Strict cookie scoped to `/v1/auth`, rotated on every use. Replaying an old refresh token revokes the whole session family. Google sign-in uses OIDC with PKCE, `state` and `nonce`, checked against Google's keys; it turns on when `GOOGLE_CLIENT_ID`/`GOOGLE_CLIENT_SECRET` are set.
+- **CSRF.** API calls authenticate with the bearer header only, so cookies never authorize them. The two cookie endpoints (refresh, logout) also require `X-Requested-With: opencad` and a same-site `Origin`.
+- **RBAC.** Roles are owner, editor and viewer. Non-members get 404, so project ids don't leak. Viewers can read and export; editors can also save and rename; only owners can share and delete.
+- **Versioned saves.** `PUT /v1/projects/:id/snapshot` needs `If-Match: "<id>.<rev>"`. A stale tag gets 412, so two tabs can't overwrite each other. Every save is an immutable gzip snapshot. `GET` supports `If-None-Match`/304 and serves the stored gzip as-is. Restoring an old version saves it as a new one.
+- **Rate limits.** Token buckets, per IP for auth and per user (×3 for the pro tier) elsewhere:
+  - auth: 10/min
+  - autosave: burst 30, 120/min
+  - export and import: burst 5, 20/h
+  - default: 300/min
+
+  Over the limit, the API returns `429` with `Retry-After` and `RateLimit-*` headers.
+- **Jobs.** `POST /v1/exports` (DXF/SVG/PDF) and `POST /v1/imports` (DXF upload) return 202 with a job id. Follow a job with `GET /v1/jobs/:id` or as Server-Sent Events from `/v1/jobs/:id/events`. Transient failures retry with exponential backoff; bad input fails at once.
+- **Upload safety.** The file type comes from the content, not the extension or MIME type. Uploads are capped at 50 MB, binary DXF is rejected, and decompression is capped at 256 MB, which stops zip bombs. The DWG reader/writer sits behind an HTTP boundary (`DWG_CONVERTER_URL`) and returns 501 when that isn't configured.
+- **Headers.** API responses send `default-src 'none'` CSP, `nosniff`, `DENY` framing, `no-referrer`, `no-store`, and HSTS in production. File downloads are `attachment` with a `sandbox` CSP.
+- **Web app.**
+  - Sign in/up, cloud drawings list, Save to cloud.
+  - Autosave 2.5 s after the last edit, with a status in the title bar.
+  - Conflict banner when another tab saved first.
+  - Version history with restore, sharing by e-mail, and an export dialog for in-browser or queued server export.
+  - The last cloud drawing reopens after a reload.
+  - `DXFIN`, `DXFOUT`, `EXPORTPDF`, `EXPORTSVG` work offline in the browser through cad-io. `EXPORT`/`PLOT` open the dialog; `CLOUDOPEN`, `VERSIONS` and `SHARE` open the cloud dialogs.
+- **cad-io.**
+  - The DXF reader handles R12 to 2018 ASCII: LINE, CIRCLE, ARC, POINT, TEXT, MTEXT, LWPOLYLINE, POLYLINE, ELLIPSE, SPLINE (as a polyline), RAY, XLINE, the LAYER table, true color, transparency, and OCS-mirrored arcs. Anything unsupported is counted and reported, never dropped silently.
+  - The DXF writer produces R12.
+  - The SVG writer exports at 1:1 in mm.
+  - The PDF writer is hand-written: vector output, Bézier arcs, dashes, and lineweights in mm, fit to A4–A0/Letter/Tabloid.
+- **Tests.** 34 API tests (auth, rotation and reuse, CSRF, OIDC with a local key set, RBAC matrix, ETag/412/304, rate limits, export/import jobs, upload sniffing, zip bomb), 7 worker tests and 5 cad-io tests.
 
 ## What works now (Phase 4: renderer, 3D views, primitives)
 

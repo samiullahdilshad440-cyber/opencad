@@ -153,6 +153,8 @@ describe('tessellation', () => {
     for (const e of es) tessellateEntity(e, b, { layers, lod: 1, isolines: 4 }); // zoom-extents LOD
     const ms = performance.now() - t0;
     console.log(`100k entities → ${b.count} segments in ${ms.toFixed(0)} ms (${(b.count * (F32_STRIDE * 4 + U8_STRIDE) / 1e6).toFixed(1)} MB)`);
-    expect(ms).toBeLessThan(1500);
+    // ~450 ms on a dev laptop; the ceiling catches order-of-magnitude regressions
+    // without flaking when every package's tests run in parallel.
+    expect(ms).toBeLessThan(3000);
   });
 });

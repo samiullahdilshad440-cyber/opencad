@@ -20,7 +20,8 @@ missing or under-specified; they are now part of the plan.
 - **Paper space:** MVIEW, viewport scale lock, annotative scaling.
 
 ## Interop & legal
-- **DWG:** reading and writing DWG needs the ODA SDK (commercial licence) or LibreDWG (GPLv3: run it only as a separate worker process, never bundled into the client). DXF is an open spec and is the primary interchange format.
+- **DWG:** reading and writing DWG needs the ODA SDK (commercial licence) or LibreDWG (GPLv3: run it only as a separate worker process, never bundled into the client). DXF is an open spec and is the primary interchange format. *(Phase 5: the worker talks to a converter service over HTTP (`DWG_CONVERTER_URL`). No converter ships in this repo, and DWG requests return 501 until one is configured.)*
+- **DXF scope:** blocks/INSERT, dimensions, hatches and paper-space layouts are reported as skipped on import (with counts), because cad-core doesn't model them yet. DXF export is R12, the most widely readable version; newer AC10xx versions need those entity types first.
 - **Trademark:** don't use "AutoCAD" in the product name or branding. Say "AutoCAD-style" or "compatible with AutoCAD tutorials" in descriptions.
 - **Fonts:** SHX fonts are Autodesk assets. Ship open fonts (e.g. Hershey or LibreCAD's fonts) and map SHX names to them.
 

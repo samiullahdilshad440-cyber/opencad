@@ -1,5 +1,5 @@
 import {
-  BUILTIN_COMMANDS, CadDocument, CommandEngine, SOLID_COMMANDS, type CommandHost, type DocumentSnapshot, type EngineState, type Handle,
+  BUILTIN_COMMANDS, CadDocument, CommandEngine, SOLID_COMMANDS, type CommandDefinition, type CommandHost, type DocumentSnapshot, type EngineState, type Handle,
   type VisualStyleName,
 } from '@opencad/cad-core';
 import { create } from 'zustand';
@@ -72,6 +72,13 @@ const toggleCommand = (name: string, key: 'showViewCube' | 'showNavBar', label: 
 
 let unbind: (() => void) | null = null;
 
+/** Commands contributed by UI modules (file I/O, cloud); re-registered on every new engine. */
+const uiCommands: CommandDefinition[] = [];
+export const registerUiCommands = (...defs: CommandDefinition[]) => {
+  uiCommands.push(...defs);
+  useUi.getState().engine.register(...defs);
+};
+
 const createEngine = (doc: CadDocument) => {
   const engine = new CommandEngine(doc, host).register(...BUILTIN_COMMANDS, ...SOLID_COMMANDS);
   // LAYER without dash opens the palette; -LAYER keeps the command-line version.
@@ -83,6 +90,7 @@ const createEngine = (doc: CadDocument) => {
       yield* builtinLayer.run(ctx, opts);
     },
   }, PROPERTIES_COMMAND, toggleCommand('NAVVCUBE', 'showViewCube', 'ViewCube'), toggleCommand('NAVBAR', 'showNavBar', 'Navigation bar'));
+  if (uiCommands.length) engine.register(...uiCommands);
   return engine;
 };
 

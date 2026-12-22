@@ -1,34 +1,6 @@
-import type { CadEntity, Color, Layer } from '@opencad/cad-core';
+import { aciToRgb, type CadEntity, type Color, type Layer } from '@opencad/cad-core';
 
-/**
- * AutoCAD Color Index → RGB. Indices 1–9 and the 250–255 grays are fixed;
- * 10–249 follow the ACI wheel: 24 hues × 10 shades (even = full saturation,
- * odd = pastel, brightness dropping every two steps).
- */
-const FIXED: Record<number, [number, number, number]> = {
-  1: [255, 0, 0], 2: [255, 255, 0], 3: [0, 255, 0], 4: [0, 255, 255], 5: [0, 0, 255],
-  6: [255, 0, 255], 7: [255, 255, 255], 8: [128, 128, 128], 9: [192, 192, 192],
-  250: [51, 51, 51], 251: [80, 80, 80], 252: [105, 105, 105], 253: [130, 130, 130], 254: [190, 190, 190], 255: [255, 255, 255],
-};
-
-const hsv = (h: number, s: number, v: number): [number, number, number] => {
-  const f = (n: number) => {
-    const k = (n + h / 60) % 6;
-    return v - v * s * Math.max(0, Math.min(k, 4 - k, 1));
-  };
-  return [Math.round(f(5) * 255), Math.round(f(3) * 255), Math.round(f(1) * 255)];
-};
-
-export const aciToRgb = (i: number): [number, number, number] => {
-  const fixed = FIXED[i];
-  if (fixed) return fixed;
-  if (i < 10 || i > 249) return [255, 255, 255];
-  const hue = Math.floor((i - 10) / 10) * 15;
-  const shade = (i - 10) % 10;
-  const value = [1, 1, 0.8, 0.8, 0.6, 0.6, 0.5, 0.5, 0.3, 0.3][shade]!;
-  const sat = shade % 2 === 0 ? 1 : 0.5;
-  return hsv(hue, sat, value);
-};
+export { aciToRgb };
 
 const hex = ([r, g, b]: [number, number, number]) => `#${[r, g, b].map((n) => n.toString(16).padStart(2, '0')).join('')}`;
 

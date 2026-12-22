@@ -1,5 +1,6 @@
 import { CadDocument, LockedLayerError, type CadEntity, type DocumentSnapshot, type EntityProps } from '@opencad/cad-core';
 import { DocumentSnapshotSchema } from '@opencad/protocol';
+import { saveNow, useCloud } from '../cloud/cloud';
 import { useUi } from './store';
 
 /** Edit several entities as ONE undo step (like a Properties-palette edit in AutoCAD). */
@@ -28,6 +29,13 @@ export const applyProp = <K extends keyof EntityProps>(key: K, value: EntityProp
 
 export const saveDrawing = (saveAs = false) => {
   const { doc, fileName, markSaved, engine } = useUi.getState();
+  // Cloud drawings save in place (and autosave); Save As always writes a local copy.
+  const cloud = useCloud.getState();
+  if (!saveAs && cloud.project) {
+    if (cloud.project.role === 'viewer') { engine.print('You can only view this drawing. Use Save As to keep a local copy.'); return; }
+    void saveNow().then(() => engine.print(`Saved "${cloud.project?.name}" to the cloud.`));
+    return;
+  }
   let name = fileName;
   if (saveAs) {
     const n = window.prompt('Save drawing as', fileName);

@@ -1,21 +1,7 @@
-import type { CadEntity, Layer } from '@opencad/cad-core';
+import { LINETYPES, type CadEntity, type Layer } from '@opencad/cad-core';
 
-/**
- * Linetype dash patterns from the open acadiso.lin definitions (millimetres;
- * positive = dash, negative = gap). Index 0 is Continuous. The fragment
- * shader walks these using the distance along the curve, so a pattern flows
- * continuously around polylines and arcs, scaled by LTSCALE.
- */
-export const LINETYPES: { name: string; pattern: number[] }[] = [
-  { name: 'Continuous', pattern: [] },
-  { name: 'DASHED', pattern: [12.7, -6.35] },
-  { name: 'HIDDEN', pattern: [6.35, -3.175] },
-  { name: 'CENTER', pattern: [31.75, -6.35, 6.35, -6.35] },
-  { name: 'PHANTOM', pattern: [31.75, -6.35, 6.35, -6.35, 6.35, -6.35] },
-  { name: 'DASHDOT', pattern: [12.7, -6.35, 0.5, -6.35] },
-  { name: 'DOT', pattern: [0.5, -6.35] },
-  { name: 'DIVIDE', pattern: [12.7, -6.35, 0.5, -6.35, 0.5, -6.35] },
-];
+export { LINETYPES };
+
 
 /** Max elements per pattern (shader uniform layout). */
 export const PATTERN_SLOTS = 6;

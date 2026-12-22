@@ -1,5 +1,8 @@
 import { lazy, Suspense, useEffect } from 'react';
 import { useUi } from './state/store';
+import { initCloud } from './cloud/cloud';
+import './cloud/commands';
+import { CloudDialogs } from './ui/dialogs/CloudDialogs';
 import { Ribbon } from './ui/ribbon/Ribbon';
 import { installKeyboard } from './ui/shell/keyboard';
 import { StatusBar } from './ui/shell/StatusBar';
@@ -14,6 +17,7 @@ export const App = () => {
   const showLayers = useUi((s) => s.showLayers);
   const showProperties = useUi((s) => s.showProperties);
   useEffect(() => installKeyboard(), []);
+  useEffect(() => { void initCloud(); }, []);
   useEffect(() => {
     const { engine } = useUi.getState();
     if (engine.history.length === 0) {
@@ -34,6 +38,7 @@ export const App = () => {
         </Suspense>
       </div>
       <StatusBar />
+      <CloudDialogs />
     </div>
   );
 };

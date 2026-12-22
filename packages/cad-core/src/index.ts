@@ -19,6 +19,7 @@ export * from './commands/coords';
 export * from './commands/CommandEngine';
 export * from './commands/builtins';
 export * from './commands/builtins3d';
+export * from './entities/style';
 export * from './math/mat4';
 export * from './math/ucs';
 export * from './solids/mesh';

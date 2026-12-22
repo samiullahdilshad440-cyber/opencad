@@ -2,6 +2,8 @@ import { memo, useEffect, useRef } from 'react';
 import { confirmDiscard, openDrawing, saveDrawing } from '../../state/actions';
 import { runCommand, useUi, type Workspace } from '../../state/store';
 import { Icon } from '../icons';
+import { AccountArea } from '../dialogs/CloudDialogs';
+import { useCloud } from '../../cloud/cloud';
 
 const WORKSPACES: Workspace[] = ['Drafting & Annotation', '3D Modeling'];
 
@@ -40,8 +42,11 @@ const AppMenu = () => {
           {item('save', 'Save', 'Ctrl+S', () => saveDrawing())}
           {item('saveAs', 'Save As…', 'Ctrl+Shift+S', () => saveDrawing(true))}
           <div className="border-t border-chrome-500 my-1" />
-          {item('import', 'Import DXF…', 'Phase 5', () => runCommand('DXFIN'))}
-          {item('export', 'Export DXF / PDF / SVG', 'Phase 5', () => runCommand('EXPORT'))}
+          {item('open', 'Open from cloud…', '', () => runCommand('CLOUDOPEN'))}
+          {item('save', 'Save to cloud…', '', () => useCloud.getState().set('dialog', useCloud.getState().user ? 'projects' : 'signin'))}
+          <div className="border-t border-chrome-500 my-1" />
+          {item('import', 'Import DXF…', 'DXFIN', () => runCommand('DXFIN'))}
+          {item('export', 'Export DXF / PDF / SVG…', 'EXPORT', () => runCommand('EXPORT'))}
           {item('plot', 'Print', 'Ctrl+P', () => runCommand('PLOT'))}
         </div>
       )}
@@ -78,7 +83,7 @@ export const TitleBar = memo(function TitleBar() {
       <div className="flex-1 text-center text-[12px] text-ink-dim truncate">
         OpenCAD — <span className="text-ink">{fileName}{dirty ? '*' : ''}</span>
       </div>
-      <div className="w-[200px] text-right pr-3 text-[11px] text-ink-dim">Free for students</div>
+      <div className="min-w-[200px] flex justify-end"><AccountArea /></div>
     </div>
   );
 });
