@@ -24,6 +24,9 @@ export * from './entities/style';
 export * from './math/mat4';
 export * from './math/ucs';
 export * from './solids/mesh';
+export * from './collab/messages';
+export * from './collab/sync';
+export * from './collab/CollabClient';
 
 import { CadDocument } from './document/CadDocument';
 import { CommandEngine } from './commands/CommandEngine';

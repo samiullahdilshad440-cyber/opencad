@@ -83,6 +83,10 @@ export class CadDocument {
   readonly undo: UndoStack;
 
   private nextHandle = 0x100; // below 0x100 reserved for tables, like DXF
+  /** Collaboration: handles come from blocks the server leases to this client, so two people never mint the same one. */
+  private handleBlock: { end: number; next?: { start: number; end: number } } | null = null;
+  /** Collaboration: objects another person is editing (handle → their name). They can't be selected here. */
+  readonly foreignLocks = new Map<Handle, string>();
   private listeners = new Set<DocListener>();
   private pending: DocOp[] = [];
   private batchDepth = 0;
@@ -159,9 +163,41 @@ export class CadDocument {
 
   // ─── Handles ─────────────────────────────────────────────────────────────
 
-  newHandle(): Handle { return (this.nextHandle++).toString(16).toUpperCase(); }
+  newHandle(): Handle {
+    const b = this.handleBlock;
+    if (b && this.nextHandle >= b.end) {
+      if (!b.next) throw new Error('Out of object handles for this session. Wait a moment for the server to send more.');
+      this.nextHandle = b.next.start;
+      this.handleBlock = { end: b.next.end };
+    }
+    return (this.nextHandle++).toString(16).toUpperCase();
+  }
+
+  /**
+   * Switch to leased handle blocks: new objects get handles in [start, end).
+   * A block given while one is in use is queued and used when the first runs
+   * out. Remote creates no longer move the counter.
+   */
+  useHandleBlock(start: number, end: number): void {
+    if (!(end > start)) throw new Error('Empty handle block');
+    if (this.handleBlock && this.nextHandle < this.handleBlock.end) this.handleBlock.next = { start, end };
+    else { this.nextHandle = start; this.handleBlock = { end }; }
+  }
+
+  /** Handles left in the current block (Infinity when not leasing), and whether another block is queued. */
+  handleBlockState(): { remaining: number; queued: boolean } {
+    const b = this.handleBlock;
+    return b ? { remaining: b.end - this.nextHandle, queued: !!b.next } : { remaining: Infinity, queued: false };
+  }
+
+  /** Back to plain sequential handles (leaving a live session). */
+  releaseHandleBlock(): void {
+    this.handleBlock = null;
+    for (const h of this.entities.keys()) this.bumpHandle(h);
+  }
 
   private bumpHandle(h: Handle): void {
+    if (this.handleBlock) return;
     const n = parseInt(h, 16);
     if (Number.isFinite(n) && n >= this.nextHandle) this.nextHandle = n + 1;
   }
@@ -264,7 +300,7 @@ export class CadDocument {
 
   isSelectable(e: CadEntity): boolean {
     const l = this.layers.get(e.layer);
-    return this.isVisible(e) && !l?.locked;
+    return this.isVisible(e) && !l?.locked && !this.foreignLocks.has(e.handle);
   }
 
   private assertUnlocked(layer: string): void {

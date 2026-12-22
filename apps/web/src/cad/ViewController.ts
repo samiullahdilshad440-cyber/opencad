@@ -23,6 +23,15 @@ export interface ViewCallbacks {
   getSelection(): Handle[];
   getSettings(): ViewSettings;
   onViewInfo(info: ViewInfo): void;
+  /** Cursor position on the drawing plane (null when it leaves the viewport); used for live-collaboration presence. */
+  onCursor?(p: Vec2 | null): void;
+}
+
+/** Other people in a live session: where their cursors are and what they have selected. */
+export interface CollabOverlay {
+  cursors: { name: string; color: string; at: Vec2; command: string | null }[];
+  /** Objects other people are editing, outlined in their colour. */
+  locked: { handle: Handle; color: string }[];
 }
 
 const SNAP_LABEL: Record<string, string> = {
@@ -100,6 +109,7 @@ export class ViewController {
   private viewHistory: ViewSnapshot[] = [];
   private anim: { from: ViewSnapshot; to: ViewSnapshot; t0: number } | null = null;
   private lastInfo = '';
+  private collab: CollabOverlay = { cursors: [], locked: [] };
 
   /** DOM nodes written directly in the hot path. */
   coordsEl: HTMLElement | null = null;
@@ -171,6 +181,8 @@ export class ViewController {
   }
 
   requestFrame(): void { this.dirty = true; }
+
+  setCollabOverlay(o: CollabOverlay): void { this.collab = o; this.requestFrame(); }
 
   private loop = () => {
     this.raf = requestAnimationFrame(this.loop);
@@ -361,6 +373,7 @@ export class ViewController {
     this.cursorScreen = s;
     this.cursorWorld = this.view.screenToPlane(s.x, s.y, 0);
     this.engine.setCursor(this.cursorWorld);
+    this.cb.onCursor?.(this.cursorWorld);
     this.updateEffective();
     this.writeReadouts();
   }
@@ -384,6 +397,7 @@ export class ViewController {
 
   private onLeave = () => {
     this.cursorScreen = null; this.snap = null; this.hover = null;
+    this.cb.onCursor?.(null);
     if (this.dynEl) this.dynEl.style.display = 'none';
     this.requestFrame();
   };
@@ -649,6 +663,7 @@ export class ViewController {
       });
       if (more) this.dirty = true;
     }
+    this.drawCollab(ctx);
     this.drawGrips(ctx);
     this.drawPreview(ctx);
     this.drawSelectionWindow(ctx);
@@ -665,6 +680,45 @@ export class ViewController {
       const hs = this.engine.previousSelection;
       r.setGhost(hs.length > 5000 ? [] : hs, translation(p.x - base.x, p.y - base.y));
     } else r.setGhost([], null);
+  }
+
+  /** Collaborators' selections (dashed boxes) and cursors (arrow + name tag) in their colours. */
+  private drawCollab(ctx: CanvasRenderingContext2D): void {
+    const { cursors, locked } = this.collab;
+    if (!cursors.length && !locked.length) return;
+    const W = this.view.width, H = this.view.height;
+    ctx.save();
+    ctx.setLineDash([4, 3]);
+    ctx.lineWidth = 1.5;
+    for (const { handle, color } of locked.slice(0, 500)) {
+      const e = this.doc.get(handle);
+      if (!e) continue;
+      const b = entityBBox(e);
+      const pts = [this.toScreen({ x: b.minX, y: b.minY }), this.toScreen({ x: b.maxX, y: b.minY }), this.toScreen({ x: b.maxX, y: b.maxY }), this.toScreen({ x: b.minX, y: b.maxY })];
+      const xs = pts.map((p) => p.x), ys = pts.map((p) => p.y);
+      const x0 = Math.min(...xs) - 4, y0 = Math.min(...ys) - 4, x1 = Math.max(...xs) + 4, y1 = Math.max(...ys) + 4;
+      if (x1 < 0 || y1 < 0 || x0 > W || y0 > H) continue;
+      ctx.strokeStyle = color;
+      ctx.strokeRect(x0, y0, x1 - x0, y1 - y0);
+    }
+    ctx.setLineDash([]);
+    ctx.font = '11px system-ui, sans-serif';
+    for (const c of cursors) {
+      const p = this.toScreen(c.at);
+      if (p.x < -20 || p.y < -20 || p.x > W + 20 || p.y > H + 20) continue;
+      ctx.fillStyle = c.color;
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(p.x, p.y); ctx.lineTo(p.x + 3, p.y + 14); ctx.lineTo(p.x + 6.5, p.y + 9.5); ctx.lineTo(p.x + 12, p.y + 9);
+      ctx.closePath(); ctx.fill(); ctx.stroke();
+      const label = c.command ? `${c.name} · ${c.command}` : c.name;
+      const w = ctx.measureText(label).width + 10;
+      ctx.fillRect(p.x + 10, p.y + 14, w, 17);
+      ctx.fillStyle = '#ffffff';
+      ctx.fillText(label, p.x + 15, p.y + 26);
+    }
+    ctx.restore();
   }
 
   private drawGrips(ctx: CanvasRenderingContext2D): void {

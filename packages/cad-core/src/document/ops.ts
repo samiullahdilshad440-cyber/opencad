@@ -35,3 +35,20 @@ export const opHandle = (o: DocOp): Handle | undefined => {
     default: return undefined;
   }
 };
+
+/**
+ * The pieces of drawing state an op reads and writes, as stable keys:
+ * `e:<handle>`, `l:<layer name>`, `s:<sysvar>`. Two ops with no key in common
+ * commute, which is what collaboration uses to skip needless rebases.
+ */
+export const opKeys = (o: DocOp): string[] => {
+  switch (o.op) {
+    case 'entity.create':
+    case 'entity.delete': return [`e:${o.entity.handle}`];
+    case 'entity.modify': return [`e:${o.after.handle}`];
+    case 'layer.create':
+    case 'layer.delete': return [`l:${o.layer.name}`];
+    case 'layer.modify': return o.before.name === o.after.name ? [`l:${o.after.name}`] : [`l:${o.before.name}`, `l:${o.after.name}`];
+    case 'sysvar.set': return [`s:${o.name}`];
+  }
+};

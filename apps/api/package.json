@@ -11,20 +11,23 @@
     "start": "tsx src/index.ts"
   },
   "dependencies": {
-    "@opencad/protocol": "workspace:*",
-    "fastify": "^5.2.0",
-    "zod": "^3.24.1",
-    "@opencad/cad-core": "workspace:*",
-    "@opencad/worker": "workspace:*",
+    "@electric-sql/pglite": "^0.2.15",
     "@fastify/cookie": "^11.0.2",
+    "@fastify/websocket": "^11",
+    "@opencad/cad-core": "workspace:*",
+    "@opencad/cad-io": "workspace:*",
+    "@opencad/protocol": "workspace:*",
+    "@opencad/worker": "workspace:*",
+    "fastify": "^5.2.0",
+    "ioredis": "^5.4.2",
     "jose": "^5.9.6",
     "pg": "^8.13.1",
-    "ioredis": "^5.4.2",
-    "@electric-sql/pglite": "^0.2.15",
     "tsx": "^4.19.2",
-    "@opencad/cad-io": "workspace:*"
+    "ws": "^8",
+    "zod": "^3.24.1"
   },
   "devDependencies": {
-    "@types/pg": "^8.11.10"
+    "@types/pg": "^8.11.10",
+    "@types/ws": "^8"
   }
 }

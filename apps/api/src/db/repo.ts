@@ -5,7 +5,7 @@ export const ROLE_RANK: Record<Role, number> = { viewer: 1, editor: 2, owner: 3 
 
 export interface UserRow { id: string; email: string; display_name: string; tier: 'free' | 'pro'; password_hash: string | null; google_sub: string | null }
 export interface ProjectRow { id: string; owner_id: string; name: string; units: string; head_revision: number; created_at: Date; updated_at: Date }
-export interface RevisionRow { seq: number; author_id: string | null; author_name: string | null; snapshot_key: string | null; snapshot_bytes: number | null; entity_count: number | null; label: string | null; created_at: Date }
+export interface RevisionRow { seq: number; live_seq: number; author_id: string | null; author_name: string | null; snapshot_key: string | null; snapshot_bytes: number | null; entity_count: number | null; label: string | null; created_at: Date }
 
 const PROJECT_COLS = 'p.id, p.owner_id, p.name, p.units, p.head_revision::int AS head_revision, p.created_at, p.updated_at';
 
@@ -100,29 +100,94 @@ export class Repo {
    * Optimistic concurrency: the head only advances if it still equals
    * `expectedHead`. Returns the new seq, or null when someone else saved first.
    */
-  async commitRevision(projectId: string, expectedHead: number, authorId: string | null, key: string, bytes: number, entityCount: number, label: string | null) {
+  async commitRevision(projectId: string, expectedHead: number, authorId: string | null, key: string, bytes: number, entityCount: number, label: string | null, liveSeq?: number) {
     return this.sql.tx(async (q) => {
-      const r = (await q.query<{ head_revision: number }>(
-        'UPDATE projects SET head_revision = head_revision + 1, updated_at = now() WHERE id = $1 AND head_revision = $2 RETURNING head_revision::int AS head_revision',
+      // A REST save is only allowed when every live op is already in the head revision,
+      // so the new revision covers the project's live_seq. A live checkpoint names its own.
+      const r = (await q.query<{ head_revision: number; live_seq: number }>(
+        `UPDATE projects SET head_revision = head_revision + 1, updated_at = now() WHERE id = $1 AND head_revision = $2
+         RETURNING head_revision::int AS head_revision, live_seq::int AS live_seq`,
         [projectId, expectedHead],
       )).rows[0];
       if (!r) return null;
       await q.query(
-        'INSERT INTO revisions (project_id, seq, author_id, snapshot_key, snapshot_bytes, entity_count, label) VALUES ($1, $2, $3, $4, $5, $6, $7)',
-        [projectId, r.head_revision, authorId, key, bytes, entityCount, label],
+        'INSERT INTO revisions (project_id, seq, author_id, snapshot_key, snapshot_bytes, entity_count, label, live_seq) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)',
+        [projectId, r.head_revision, authorId, key, bytes, entityCount, label, liveSeq ?? r.live_seq],
       );
       return r.head_revision;
     });
   }
+
+  // ── live collaboration ──
+  /** Where live sync stands: op counter, handle high-water mark, and the op the head revision includes. */
+  async liveState(projectId: string) {
+    return (await this.sql.query<{ live_seq: number; live_handle_hwm: number; head_revision: number; head_live_seq: number; oldest_op: number | null }>(
+      `SELECT p.live_seq::int AS live_seq, p.live_handle_hwm::float8 AS live_handle_hwm, p.head_revision::int AS head_revision,
+              COALESCE((SELECT r.live_seq::int FROM revisions r WHERE r.project_id = p.id AND r.seq = p.head_revision), 0) AS head_live_seq,
+              (SELECT MIN(o.seq)::int FROM live_ops o WHERE o.project_id = p.id) AS oldest_op
+       FROM projects p WHERE p.id = $1`, [projectId],
+    )).rows[0];
+  }
+  /**
+   * Append accepted batches (consecutive seqs) in one transaction: group commit.
+   * The live_seq guard makes a second writer (another API instance) fail loudly instead of forking history.
+   */
+  async appendLiveOps(projectId: string, rows: { seq: number; authorId: string; clientId: string; clientSeq: number; ops: unknown[] }[]) {
+    if (!rows.length) return;
+    const first = rows[0]!.seq, last = rows.at(-1)!.seq;
+    return this.sql.tx(async (q) => {
+      const ok = (await q.query('UPDATE projects SET live_seq = $2, updated_at = now() WHERE id = $1 AND live_seq = $3 RETURNING id', [projectId, last, first - 1])).rows.length > 0;
+      if (!ok) throw new Error(`live_seq for ${projectId} moved underneath this room`);
+      const params: unknown[] = [projectId];
+      const values = rows.map((r) => {
+        params.push(r.seq, r.authorId, r.clientId, r.clientSeq, JSON.stringify(r.ops));
+        const b = params.length - 5;
+        return `($1, $${b + 1}, $${b + 2}, $${b + 3}, $${b + 4}, $${b + 5})`;
+      });
+      await q.query(`INSERT INTO live_ops (project_id, seq, author_id, client_id, client_seq, ops) VALUES ${values.join(', ')}`, params);
+    });
+  }
+  async liveOpsSince(projectId: string, afterSeq: number, limit = 100_000) {
+    return (await this.sql.query<{ seq: number; author_id: string | null; client_id: string; client_seq: number; ops: unknown }>(
+      'SELECT seq::int AS seq, author_id, client_id, client_seq, ops FROM live_ops WHERE project_id = $1 AND seq > $2 ORDER BY seq LIMIT $3', [projectId, afterSeq, limit],
+    )).rows.map((r) => ({ ...r, ops: (typeof r.ops === 'string' ? JSON.parse(r.ops) : r.ops) as unknown[] }));
+  }
+  async liveOpCount(projectId: string, afterSeq: number) {
+    return (await this.sql.query<{ n: number }>('SELECT COUNT(*)::int AS n FROM live_ops WHERE project_id = $1 AND seq > $2', [projectId, afterSeq])).rows[0]!.n;
+  }
+  /** Last batch each client got applied, for de-duplicating resends after a reconnect. */
+  async liveClientSeqs(projectId: string) {
+    return (await this.sql.query<{ client_id: string; client_seq: number }>(
+      'SELECT client_id, MAX(client_seq)::int AS client_seq FROM live_ops WHERE project_id = $1 GROUP BY client_id', [projectId],
+    )).rows;
+  }
+  async pruneLiveOps(projectId: string, throughSeq: number) {
+    await this.sql.query('DELETE FROM live_ops WHERE project_id = $1 AND seq <= $2', [projectId, throughSeq]);
+  }
+  /** Lease a block of object handles at or above `atLeast`; blocks never overlap, even across restarts. */
+  async leaseHandles(projectId: string, atLeast: number, size: number) {
+    const r = (await this.sql.query<{ end_: number }>(
+      `UPDATE projects SET live_handle_hwm = (CEIL(GREATEST(live_handle_hwm, $2) / $3::float8) * $3) + $3 WHERE id = $1 RETURNING live_handle_hwm::float8 AS end_`,
+      [projectId, atLeast, size],
+    )).rows[0];
+    if (!r) throw new Error('project not found');
+    return { start: r.end_ - size, end: r.end_ };
+  }
+  /** Projects whose live ops never made it into a revision (the server stopped mid-session). */
+  async projectsWithUnsavedLiveOps() {
+    return (await this.sql.query<{ id: string }>(
+      `SELECT p.id FROM projects p WHERE p.live_seq > COALESCE((SELECT r.live_seq FROM revisions r WHERE r.project_id = p.id AND r.seq = p.head_revision), 0)`,
+    )).rows.map((r) => r.id);
+  }
   async revision(projectId: string, seq: number) {
     return (await this.sql.query<RevisionRow>(
-      `SELECT r.seq::int AS seq, r.author_id, u.display_name AS author_name, r.snapshot_key, r.snapshot_bytes, r.entity_count, r.label, r.created_at
+      `SELECT r.seq::int AS seq, r.live_seq::int AS live_seq, r.author_id, u.display_name AS author_name, r.snapshot_key, r.snapshot_bytes, r.entity_count, r.label, r.created_at
        FROM revisions r LEFT JOIN users u ON u.id = r.author_id WHERE r.project_id = $1 AND r.seq = $2`, [projectId, seq],
     )).rows[0];
   }
   async revisions(projectId: string, limit: number, before?: number) {
     return (await this.sql.query<RevisionRow>(
-      `SELECT r.seq::int AS seq, r.author_id, u.display_name AS author_name, r.snapshot_key, r.snapshot_bytes, r.entity_count, r.label, r.created_at
+      `SELECT r.seq::int AS seq, r.live_seq::int AS live_seq, r.author_id, u.display_name AS author_name, r.snapshot_key, r.snapshot_bytes, r.entity_count, r.label, r.created_at
        FROM revisions r LEFT JOIN users u ON u.id = r.author_id
        WHERE r.project_id = $1 AND ($3::int IS NULL OR r.seq < $3) ORDER BY r.seq DESC LIMIT $2`, [projectId, limit, before ?? null],
     )).rows;

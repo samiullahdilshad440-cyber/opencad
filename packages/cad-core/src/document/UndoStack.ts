@@ -1,4 +1,4 @@
-import { invertOp, type DocOp } from './ops';
+import { invertOp, opKeys, type DocOp } from './ops';
 
 export interface UndoGroup {
   /** Command name shown in the UNDO prompt / history ("LINE", "MOVE", ...). */
@@ -81,6 +81,21 @@ export class UndoStack {
     for (const op of g.ops) this.apply(op);
     this.undoList.push(g);
     return g;
+  }
+
+  /**
+   * Forget history that touches `keys` (see opKeys). Collaboration calls this
+   * when someone else changes those objects: replaying our old inverse ops
+   * would overwrite their work. Groups that touch other objects stay undoable.
+   */
+  invalidate(keys: ReadonlySet<string>): number {
+    if (keys.size === 0) return 0;
+    const touches = (op: DocOp) => opKeys(op).some((k) => keys.has(k));
+    const before = this.undoList.length + this.redoList.length;
+    this.undoList = this.undoList.filter((g) => !g.ops.some(touches));
+    this.redoList = this.redoList.filter((g) => !g.ops.some(touches));
+    if (this.open) this.open.ops = this.open.ops.filter((op) => !touches(op));
+    return before - this.undoList.length - this.redoList.length;
   }
 
   clear(): void { this.undoList = []; this.redoList = []; this.open = null; this.depth = 0; }

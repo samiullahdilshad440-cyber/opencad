@@ -12,13 +12,13 @@
   },
   "dependencies": {
     "@opencad/cad-core": "workspace:*",
+    "@opencad/cad-io": "workspace:*",
     "@opencad/protocol": "workspace:*",
     "@opencad/renderer": "workspace:*",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",
     "three": "^0.188.0",
-    "zustand": "^5.0.3",
-    "@opencad/cad-io": "workspace:*"
+    "zustand": "^5.0.3"
   },
   "devDependencies": {
     "@tailwindcss/vite": "^4.1.4",

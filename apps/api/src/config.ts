@@ -29,6 +29,18 @@ const Env = z.object({
   GOOGLE_CLIENT_ID: optionalStr,
   GOOGLE_CLIENT_SECRET: optionalStr,
   DWG_CONVERTER_URL: optionalUrl,
+  /** Live collaboration: save a revision this long after the first unsaved change, or after this many batches. */
+  LIVE_CHECKPOINT_MS: z.coerce.number().int().min(50).default(20_000),
+  LIVE_CHECKPOINT_OPS: z.coerce.number().int().min(1).default(500),
+  /**
+   * permessage-deflate on the live socket. Off by default: zlib work is queued
+   * per process (10 at a time in `ws`), so under load small edits wait behind
+   * it — measured 35 s vs 0.9 s median ACK at 100 people. Turn on only for
+   * slow links with large drawings.
+   */
+  LIVE_WS_DEFLATE: z.enum(['0', '1', 'true', 'false']).default('0').transform((v) => v === '1' || v === 'true'),
+  /** Multiply every rate limit (load-test environments). */
+  RATE_LIMIT_SCALE: z.coerce.number().min(1).max(10_000).default(1),
   TRUST_PROXY: z.preprocess((v) => v === 'true' || v === '1', z.boolean()).default(false),
 });
 

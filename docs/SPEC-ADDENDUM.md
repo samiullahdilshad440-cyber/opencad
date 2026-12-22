@@ -31,6 +31,17 @@ missing or under-specified; they are now part of the plan.
 - **Accessibility:** keyboard-only operation is natural for a CAD app, so make sure the ribbon and palettes are reachable. Add a high-contrast theme and screen-reader labels on panels.
 - **i18n:** command names stay English (with the `_` prefix). The UI chrome is localisable.
 - **Observability:** OpenTelemetry traces across api, worker and ws. Error reporting with drawing context scrubbed.
-- **Data safety:** autosave conflict resolution between IndexedDB and the server. Snapshot plus op-log compaction. Per-user quotas.
+- **Data safety:** per-user quotas are still to do. IndexedDB recovery and snapshot-plus-op-log compaction were done in Phase 6 (see below).
 - **Scripting (later):** a command-macro/script runner (`.scr` files) is cheap to add on top of `CommandEngine.submitText`, and tutorials use it.
 - **Teaching aids:** a "tutorial mode" overlay that shows the typed command sequence. Shareable read-only embeds.
+
+## Live collaboration: decisions and limits (Phase 6)
+- **Merge model.** Conflicts are resolved per object with optimistic concurrency, not OT/CRDT inside an object. Two people changing different properties of the same line still conflict, and the later edit is undone. This is predictable and matches how CAD users think about objects. The selection locks make real clashes rare.
+- **Scaling.** One process owns a room. Horizontal scaling needs sticky routing by project id (e.g. consistent hashing at the load balancer). Moving rooms between processes (hand-off on deploy) isn't built: a restart checkpoints and closes sockets with 1012, and clients reconnect.
+- **Throughput.** Changes are saved by group commit, one transaction per batch of waiting changes per drawing. Measured numbers so far come only from the embedded dev database (see `load/README.md`). Postgres numbers are still to be measured.
+- **Compression.** WebSocket permessage-deflate is off by default because it serialises sends under load. Big payloads (catch-up snapshots) go uncompressed; REST snapshot downloads are still gzipped.
+- **Offline limits.**
+  - Work started before the first connection draws handles in sequence, which can collide with a collaborator's. The server rejects such edits as conflicts instead of corrupting the drawing.
+  - Very long offline sessions that touch objects others changed lose those edits, and the person is told.
+  - Recovery records are per browser profile.
+- **Not yet:** comments/markups, follow-mode (jump to someone's view), per-layer permissions, an activity feed, and sharing a live session via link.

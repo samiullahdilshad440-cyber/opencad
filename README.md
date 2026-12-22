@@ -9,13 +9,15 @@ A free, browser-based 2D/3D CAD app for students following AutoCAD-style tutoria
 ```
 apps/
   web/        React 19 + Vite shell (Phase 3)
-  api/        Fastify REST API: auth, projects, versioned snapshots, RBAC, rate limits, jobs (Phase 5)
+  api/        Fastify REST API: auth, projects, versioned snapshots, RBAC, rate limits, jobs (Phase 5); live rooms over WebSockets (Phase 6)
   worker/     Export/import job processors, object storage, BullMQ worker (Phase 5)
 packages/
   cad-core/   Pure-TS kernel: entities, R-tree, OSNAP, command engine, undo/redo, modify solvers
   protocol/   Zod schemas: entities, doc ops, WebSocket messages, REST contracts
   renderer/   WebGL2/three.js renderer: chunked GPU batches, View3 camera, visual styles, 3D picking (Phase 4)
   cad-io/     DXF read/write, SVG and PDF writers; pure TS, runs in the browser and the worker (Phase 5)
+e2e/          Playwright end-to-end tests (Phase 6)
+load/         k6 load tests and their results (Phase 6)
 infra/        docker-compose (Postgres 16, Redis 7, MinIO)
 docs/         SPEC-ADDENDUM.md: gaps found in the original brief
 ```
@@ -31,6 +33,7 @@ pnpm infra:up      # Postgres, Redis, MinIO (needs Docker)
 pnpm --filter @opencad/web dev     # http://localhost:5174 (PORT env overrides); proxies /v1 to the API
 pnpm --filter @opencad/api dev     # http://127.0.0.1:4000; runs with no Docker at all (see below)
 pnpm --filter @opencad/worker dev  # only needed when REDIS_URL is set
+pnpm e2e           # Playwright: starts its own API (throwaway data) and web server, drives system Chrome
 ```
 
 ## Example: a 10 marla house from the command line
@@ -42,6 +45,24 @@ Commands added for it:
 - **Annotation:** `TEXT`, `DIMLINEAR`.
 - **3D:** `EXTRUDE` for closed profiles.
 - **Utilities:** `SCRIPT`, and wildcards in `-LAYER`.
+
+## Phase 6: live collaboration, offline recovery, E2E and load tests
+
+**Working together.** Saving a drawing to the cloud makes it live. Everyone who opens it joins one room on the API (`GET /v1/projects/:id/live`, a WebSocket opened with a one-time ticket from `POST …/live-ticket`). The room works like this:
+- **Changes.** Edits are sent as the same whole-object ops undo uses. The server orders them, saves each group to `live_ops`, and only then ACKs and broadcasts. Every ~20 s, and when the last person leaves, the log becomes a normal revision, so Versions, exports and REST keep working.
+- **Conflicts.** First writer wins, per object. Edits to different objects never conflict. If two people change the same object at once, the later one is undone on their screen with a message, and their undo history for that object is cleared.
+- **Locks and presence.** Selecting objects locks them for others; they show a dashed box in your colour and can't be picked. Other people's cursors and current commands are drawn with their names, and the account area shows avatars.
+- **Handles.** Each person draws from their own block of handles, so new objects never collide.
+- **What's shared.** Units, text size and dimension variables are shared. The current layer, ORTHO, OSNAP and similar stay personal.
+- **Permissions and REST.** Viewers follow along read-only. While a room is active, REST saves get `409 LIVE_SESSION`; Ctrl+S checkpoints the room instead.
+
+**Offline.** If the connection drops you keep drawing ("Offline — N changes waiting"). On reconnect the client resends what the server hasn't confirmed; client ids and sequence numbers stop duplicates. Unconfirmed edits and unsaved local drawings are also written to IndexedDB. After a crash or closed tab, **Drawing Recovery** offers them back: *Restore & sync* replays cloud edits on top of whatever others did meanwhile. Production builds register a service worker, so the app shell loads with no network.
+
+**Tests.**
+- `pnpm e2e` runs 7 Playwright tests in real Chrome: typed drafting and undo, feet-inch input, the house script with a 3D screenshot check, two people editing one drawing (share, both directions, cursors, locks, undo), going offline and back, Drawing Recovery after closing a tab, and recovering an unsaved local drawing.
+- The load scenarios and current numbers are in [`load/`](load/README.md).
+
+Settings: `LIVE_CHECKPOINT_MS` (20000), `LIVE_CHECKPOINT_OPS` (500), `LIVE_WS_DEFLATE` (off), `RATE_LIMIT_SCALE` (1; load-test environments only). Rooms live in one API process: with several instances, route each project's socket to one of them (sticky by project id). A second writer is refused by the `live_seq` guard rather than forking the history.
 
 ## Phase 5: API, storage, jobs
 

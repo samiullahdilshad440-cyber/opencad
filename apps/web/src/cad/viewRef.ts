@@ -18,7 +18,12 @@ export const view = new ViewController({
     };
   },
   onViewInfo: ({ viewName, perspective }) => useUi.setState({ viewName, perspective }),
+  onCursor: (p) => cursorListener?.(p),
 });
+
+let cursorListener: ((p: { x: number; y: number } | null) => void) | null = null;
+/** Live collaboration listens to the cursor (presence). */
+export const setCursorListener = (fn: typeof cursorListener) => { cursorListener = fn; };
 setTitleGetter(() => useUi.getState().fileName.replace(/\.ocad$/, ''));
 
 // Bind to the current session and re-bind whenever a drawing is created/opened.

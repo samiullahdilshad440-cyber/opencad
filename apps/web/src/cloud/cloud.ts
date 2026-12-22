@@ -1,7 +1,9 @@
-import type { CadDocument, DocumentSnapshot } from '@opencad/cad-core';
+import { diffToSnapshot, SHARED_SYSVARS, type CadDocument, type CollabState, type DocumentSnapshot } from '@opencad/cad-core';
 import { create } from 'zustand';
 import { useUi } from '../state/store';
 import { api, ApiError, onAuthChange, refreshSession, signIn, signOut, signUp, streamJob, type PublicUser } from './api';
+import { isLive, liveSession, startLive, stopLive, useLive } from './live';
+import { discardRecovery, listRecovery, pauseRecoveryWriter, setRecoveryBinding, startRecoveryWriter, type RecoveryRecord } from './recovery';
 
 export type Role = 'owner' | 'editor' | 'viewer';
 export interface CloudProject { id: string; name: string; units: string; role: Role; headRevision: number; updatedAt: string; ownerId: string }
@@ -10,7 +12,7 @@ export interface JobStatus {
   id: string; kind: 'export' | 'import'; state: 'queued' | 'active' | 'completed' | 'failed'; progress: number;
   error?: string; warnings?: string[]; resultUrl?: string; filename?: string; projectId?: string; stats?: Record<string, number>;
 }
-export type Dialog = null | 'signin' | 'projects' | 'versions' | 'export' | 'share';
+export type Dialog = null | 'signin' | 'projects' | 'versions' | 'export' | 'share' | 'recovery';
 export type SaveState = 'idle' | 'pending' | 'saving' | 'saved' | 'conflict' | 'error' | 'readonly';
 
 interface CloudState {
@@ -36,6 +38,7 @@ const etag = (p: { id: string; headRevision: number }) => `"${p.id}.${p.headRevi
 
 /** The CadDocument instance that belongs to the open cloud project (anything else = local drawing). */
 let boundDoc: CadDocument | null = null;
+setRecoveryBinding(() => ({ project: useCloud.getState().project, userId: useCloud.getState().user?.id ?? null, boundDoc }));
 
 // ── session ──
 
@@ -56,6 +59,15 @@ export const initCloud = async () => {
     api<{ password: boolean; google: boolean }>('/v1/auth/providers').then((r) => r.data).catch(() => null),
   ]);
   useCloud.setState({ ready: true, providers });
+  // Unsaved or unsynced work from last time comes first.
+  const recoverable = await listRecovery();
+  if (recoverable.length) {
+    pauseRecoveryWriter(true);
+    startRecoveryWriter();
+    useCloud.setState({ dialog: 'recovery' });
+    return;
+  }
+  startRecoveryWriter();
   // Reopen the cloud drawing that was open before the reload (only over an untouched new drawing).
   const last = (() => { try { return localStorage.getItem(LAST); } catch { return null; } })();
   const ui = useUi.getState();
@@ -79,36 +91,86 @@ export const doSignOut = async () => { await signOut(); print('Signed out. Your 
 export const listProjects = async () => (await api<{ items: CloudProject[] }>('/v1/projects')).data.items;
 
 const LAST = 'opencad.lastProject';
-const attach = (project: CloudProject) => {
+/**
+ * Bind the open drawing to a cloud project. With `live`, edits sync through a
+ * live session (and other people's edits arrive) instead of REST autosave.
+ */
+const attach = (project: CloudProject, live?: { seq: number; restore?: CollabState }) => {
   boundDoc = useUi.getState().doc;
   try { localStorage.setItem(LAST, project.id); } catch { /* storage disabled */ }
   useCloud.setState({ project, saveState: project.role === 'viewer' ? 'readonly' : 'saved', saveError: null });
   useUi.getState().markSaved(project.name);
+  if (live) startLive(project.id, boundDoc, live.seq, live.restore);
 };
 export const detach = (forget = true) => {
   if (forget && boundDoc) { try { localStorage.removeItem(LAST); } catch { /* storage disabled */ } }
   boundDoc = null;
   clearTimeout(timer);
+  stopLive();
   useCloud.setState({ project: null, saveState: 'idle', saveError: null });
+};
+
+// A live session that ends for good (access removed, drawing deleted) leaves the drawing open locally.
+useLive.subscribe((s, prev) => {
+  if (prev.active && !s.active && s.stopped && useCloud.getState().project) detach(false);
+  // Live drawings are "saved" once the server has confirmed every change.
+  const p = useCloud.getState().project;
+  if (s.active && s.online && s.unsent === 0 && p && useUi.getState().dirty && useUi.getState().doc === boundDoc) useUi.getState().markSaved(p.name);
+});
+
+/** The head snapshot plus the live-op sequence it includes. */
+const fetchHead = async (id: string, headRevision: number): Promise<{ snap: DocumentSnapshot | null; seq: number }> => {
+  if (headRevision === 0) return { snap: null, seq: 0 };
+  const { data, res } = await api<DocumentSnapshot>(`/v1/projects/${id}/snapshot`);
+  return { snap: data, seq: Number(res.headers.get('x-live-seq') ?? 0) || 0 };
 };
 
 export const openProject = async (p: CloudProject) => {
   const fresh = (await api<CloudProject>(`/v1/projects/${p.id}`)).data;
-  if (fresh.headRevision === 0) {
-    useUi.getState().newDrawing();
-  } else {
-    const { data } = await api<DocumentSnapshot>(`/v1/projects/${p.id}/snapshot`);
-    useUi.getState().loadSnapshot(data, fresh.name);
-  }
-  attach(fresh);
+  const { snap, seq } = await fetchHead(p.id, fresh.headRevision);
+  if (!snap) useUi.getState().newDrawing();
+  else useUi.getState().loadSnapshot(snap, fresh.name);
+  attach(fresh, { seq });
 };
+
+/** Re-open a cloud drawing from offline recovery: its unsent changes go out when the live session connects. */
+export const resumeProject = (project: CloudProject, snapshot: DocumentSnapshot, collab: CollabState) => {
+  useUi.getState().loadSnapshot(snapshot, project.name);
+  attach(project, { seq: collab.seq, restore: collab });
+  if (collab.pending.length + collab.inflight.length) useUi.getState().set('dirty', true);
+};
+
+/** Open a drawing from the recovery store. Cloud work resumes syncing when it belongs to the signed-in user. */
+export const openRecovered = async (rec: RecoveryRecord) => {
+  const user = useCloud.getState().user;
+  if (rec.kind === 'cloud' && rec.project && rec.collab && user && user.id === rec.userId) {
+    resumeProject(rec.project, rec.snapshot, rec.collab);
+    const n = rec.collab.pending.length + rec.collab.inflight.reduce((k, b) => k + b.ops.length, 0);
+    print(`Recovered "${rec.name}" with ${n} change${n === 1 ? '' : 's'} not yet synced. They will be sent when the connection allows.`);
+    return;
+  }
+  detach(false);
+  const name = rec.kind === 'cloud' ? `${rec.name} (recovered)` : rec.name;
+  useUi.getState().loadSnapshot(rec.snapshot, name);
+  useUi.getState().set('dirty', true);
+  await discardRecovery(rec.key);
+  print(rec.kind === 'cloud'
+    ? `Recovered "${rec.name}" as a local copy (sign in as its owner to sync it back).`
+    : `Recovered "${rec.name}". Save it to keep it.`);
+};
+
+export const finishRecovery = () => useCloud.setState({ dialog: null });
+// However the recovery dialog closes, recording resumes.
+useCloud.subscribe((s, prev) => { if (prev.dialog === 'recovery' && s.dialog !== 'recovery') pauseRecoveryWriter(false); });
 
 /** Upload the current drawing as a new cloud project. */
 export const saveAsCloudProject = async (name: string) => {
   const { data: p } = await api<CloudProject>('/v1/projects', { method: 'POST', body: { name, units: 'mm' } });
   attach(p);
   await saveNow();
-  print(`Saved to the cloud as "${p.name}". Changes now save automatically.`);
+  const cur = useCloud.getState().project;
+  if (cur?.id === p.id && boundDoc) startLive(p.id, boundDoc, 0);
+  print(`Saved to the cloud as "${p.name}". Changes now save automatically, and people you share it with can edit it with you live.`);
 };
 
 export const renameProject = async (name: string) => {
@@ -135,6 +197,16 @@ export const saveNow = async (label?: string): Promise<void> => {
   const { project } = useCloud.getState();
   const ui = useUi.getState();
   if (!project || project.role === 'viewer' || ui.doc !== boundDoc) return;
+  const live = liveSession();
+  if (live && live.doc === ui.doc) {
+    // Live: edits are already on the server once confirmed; a save just names a version.
+    if (!(await live.settle())) { print('Not saved: you are offline. Your changes are kept and will sync when the connection is back.'); return; }
+    const { data } = await api<{ headRevision: number }>(`/v1/projects/${project.id}/checkpoint`, { method: 'POST', body: { ...(label && { label }) } });
+    const cur = useCloud.getState().project;
+    if (cur?.id === project.id) useCloud.setState({ project: { ...cur, headRevision: data.headRevision }, saveState: 'saved', lastSavedAt: Date.now(), saveError: null });
+    useUi.getState().markSaved(project.name);
+    return;
+  }
   const version = ui.docVersion;
   useCloud.setState({ saveState: 'saving' });
   inflight = (async () => {
@@ -177,7 +249,7 @@ const schedule = () => {
 useUi.subscribe((s, prev) => {
   if (s.doc !== prev.doc && boundDoc && s.doc !== boundDoc) detach();
   const { project, saveState } = useCloud.getState();
-  if (!project || project.role === 'viewer' || saveState === 'conflict') return;
+  if (!project || project.role === 'viewer' || saveState === 'conflict' || isLive(s.doc)) return;
   if (s.dirty && s.docVersion !== prev.docVersion && s.doc === boundDoc) schedule();
 });
 
@@ -191,6 +263,18 @@ export const restoreRevision = async (seq: number) => {
   if (!p) return;
   const fresh = (await api<CloudProject>(`/v1/projects/${p.id}`)).data;
   const { data } = await api<DocumentSnapshot>(`/v1/projects/${p.id}/revisions/${seq}/snapshot`);
+  const live = liveSession();
+  if (live && live.doc === useUi.getState().doc && fresh.role !== 'viewer') {
+    // Live: turn the drawing into that version with ordinary (shared, undoable) edits.
+    const { doc, engine } = useUi.getState();
+    if (engine.isActive) engine.cancel();
+    const ops = diffToSnapshot(doc, data, { sysvars: [...SHARED_SYSVARS] });
+    doc.undo.begin('RESTORE');
+    try { doc.batch(() => { for (const op of ops) doc.exec(op); }); } finally { doc.undo.end(); }
+    await saveNow(`Restored version ${seq}`);
+    print(`Version ${seq} restored (${ops.length} changes) for everyone in this drawing. UNDO reverses it.`);
+    return;
+  }
   useUi.getState().loadSnapshot(data, fresh.name);
   attach(fresh);
   if (seq !== fresh.headRevision && fresh.role !== 'viewer') { await saveNow(`Restored version ${seq}`); print(`Version ${seq} restored as version ${useCloud.getState().project?.headRevision}.`); }
@@ -213,7 +297,8 @@ export const unshare = async (id: string, userId: string) => { await api(`/v1/pr
 export const startServerExport = async (format: 'dxf' | 'svg' | 'pdf' | 'dwg', paper: string, onStatus: (s: JobStatus) => void) => {
   const p = useCloud.getState().project;
   if (!p) throw new Error('Save the drawing to the cloud first');
-  if (useUi.getState().dirty) await saveNow();
+  if (isLive(useUi.getState().doc)) await liveSession()!.settle();
+  else if (useUi.getState().dirty) await saveNow();
   const { data } = await api<JobStatus>('/v1/exports', { method: 'POST', body: { projectId: p.id, format, ...(format === 'pdf' && { paper }) } });
   onStatus(data);
   await followJob(data.id, onStatus);

@@ -1,11 +1,13 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from 'react';
 import type { PaperSize } from '@opencad/cad-io';
 import {
-  deleteProject, doSignIn, doSignOut, doSignUp, listMembers, listProjects, listRevisions, openProject, reloadLatest, renameProject,
+  deleteProject, doSignIn, doSignOut, doSignUp, finishRecovery, listMembers, listProjects, listRevisions, openProject, openRecovered, reloadLatest, renameProject,
   restoreRevision, saveAsCloudProject, shareWith, startServerExport, unshare, uploadForImport, useCloud,
   type CloudProject, type JobStatus, type Member, type Revision,
 } from '../../cloud/cloud';
 import { exportLocal, importDxfLocal, pickFile } from '../../cloud/localFiles';
+import { useLive } from '../../cloud/live';
+import { discardRecovery, listRecovery, type RecoveryRecord } from '../../cloud/recovery';
 import { confirmDiscard } from '../../state/actions';
 import { useUi } from '../../state/store';
 
@@ -269,9 +271,46 @@ const ExportDialog = () => {
   );
 };
 
+/** Shown at start-up when unsaved or unsynced work was found (IndexedDB). */
+const RecoveryDialog = () => {
+  const [items, setItems] = useState<RecoveryRecord[] | null>(null);
+  const [busy, setBusy] = useState(false);
+  const user = useCloud((s) => s.user);
+  useEffect(() => { void listRecovery().then(setItems); }, []);
+  const refresh = async () => { const r = await listRecovery(); setItems(r); if (!r.length) finishRecovery(); };
+  const ago = (t: number) => { const m = Math.round((Date.now() - t) / 60000); return m < 1 ? 'just now' : m < 60 ? `${m} min ago` : new Date(t).toLocaleString(); };
+  return (
+    <Modal title="Drawing Recovery" width={520}>
+      <p className="text-[12px] text-ink-dim mb-3">These drawings have work that was not saved or not yet synced when the app last closed.</p>
+      <ul className="max-h-[300px] overflow-auto mb-3 divide-y divide-chrome-600" data-testid="recovery-list">
+        {(items ?? []).map((r) => {
+          const unsent = r.collab ? r.collab.pending.length + r.collab.inflight.reduce((k, b) => k + b.ops.length, 0) : 0;
+          const resumable = r.kind === 'cloud' && user?.id === r.userId;
+          return (
+            <li key={r.key} className="py-2 flex items-center gap-3 text-[12px]">
+              <div className="flex-1 min-w-0">
+                <div className="truncate font-medium">{r.name}</div>
+                <div className="text-ink-dim">
+                  {r.kind === 'cloud' ? `Cloud drawing · ${unsent} change${unsent === 1 ? '' : 's'} not synced` : 'Local drawing · unsaved'} · {r.entityCount} objects · {ago(r.savedAt)}
+                </div>
+              </div>
+              <button className={primary} disabled={busy} onClick={async () => { setBusy(true); try { await openRecovered(r); finishRecovery(); } finally { setBusy(false); } }}>
+                {r.kind === 'local' ? 'Open' : resumable ? 'Restore & sync' : 'Open as copy'}
+              </button>
+              <button className={btn} disabled={busy} onClick={async () => { if (window.confirm(`Discard the recovered work in "${r.name}"? This cannot be undone.`)) { await discardRecovery(r.key); await refresh(); } }}>Discard</button>
+            </li>
+          );
+        })}
+      </ul>
+      <div className="flex justify-end"><button className={btn} onClick={finishRecovery}>Decide later</button></div>
+    </Modal>
+  );
+};
+
 export const CloudDialogs = () => {
   const dialog = useCloud((s) => s.dialog);
   switch (dialog) {
+    case 'recovery': return <RecoveryDialog />;
     case 'signin': return <SignInDialog />;
     case 'projects': return <ProjectsDialog />;
     case 'versions': return <VersionsDialog />;
@@ -290,15 +329,32 @@ export const AccountArea = () => {
   const saveError = useCloud((s) => s.saveError);
   const set = useCloud((s) => s.set);
   const [menu, setMenu] = useState(false);
-  const status = project && ({
+  const live = useLive();
+  const restStatus = project && ({
     idle: '', pending: 'Unsaved changes…', saving: 'Saving…', saved: `Saved · v${project.headRevision}`, conflict: 'Save conflict', error: 'Offline — will retry', readonly: 'View only',
   } as const)[saveState];
+  const others = live.peers.filter((p) => p.sessionId !== live.sessionId);
+  const status = project && live.active
+    ? !live.online
+      ? live.unsent ? `Offline — ${live.unsent} change${live.unsent === 1 ? '' : 's'} waiting` : 'Offline — reconnecting…'
+      : live.unsent ? 'Syncing…' : live.role === 'viewer' ? 'View only · live' : 'Saved · live'
+    : restStatus;
+  const warn = live.active ? !live.online : saveState === 'conflict' || saveState === 'error';
   if (!ready) return <div className="w-[200px]" />;
   return (
     <div className="flex items-center gap-2 pr-2 text-[11px]">
+      {project && live.active && others.length > 0 && (
+        <div className="flex -space-x-1" aria-label={`${others.length} other ${others.length === 1 ? 'person' : 'people'} in this drawing`}>
+          {others.slice(0, 5).map((p) => (
+            <span key={p.sessionId} title={`${p.displayName} (${p.role})`} style={{ background: p.color }}
+              className="w-[20px] h-[20px] rounded-full border border-chrome-800 text-white text-[10px] font-semibold grid place-items-center">{p.displayName.slice(0, 1).toUpperCase()}</span>
+          ))}
+          {others.length > 5 && <span className="w-[20px] h-[20px] rounded-full bg-chrome-500 text-[10px] grid place-items-center">+{others.length - 5}</span>}
+        </div>
+      )}
       {status && (
-        <button title={saveError ?? 'Versions'} onClick={() => set('dialog', 'versions')}
-          className={`px-1.5 rounded-sm hover:bg-chrome-600 ${saveState === 'conflict' || saveState === 'error' ? 'text-amber-300' : 'text-ink-dim'}`}>{status}</button>
+        <button title={(live.active ? undefined : saveError) ?? 'Versions'} onClick={() => set('dialog', 'versions')} data-testid="save-status"
+          className={`px-1.5 rounded-sm hover:bg-chrome-600 ${warn ? 'text-amber-300' : 'text-ink-dim'}`}>{status}</button>
       )}
       {!user ? (
         <button onClick={() => set('dialog', 'signin')} className="px-2 h-[22px] rounded-sm bg-brand text-white hover:brightness-110">Sign in</button>

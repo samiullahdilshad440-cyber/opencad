@@ -19,7 +19,7 @@ export default defineConfig({
     port: Number(process.env.PORT) || 5174,
     strictPort: true,
     // Same-origin API in development: cookies stay first-party and no CORS is needed.
-    proxy: { '/v1': { target: process.env.API_URL ?? 'http://127.0.0.1:4000', changeOrigin: false } },
+    proxy: { '/v1': { target: process.env.API_URL ?? 'http://127.0.0.1:4000', changeOrigin: false, ws: true } },
   },
   build: { sourcemap: true },
 });

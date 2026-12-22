@@ -5,6 +5,7 @@ import { decodeSnapshot, encodeSnapshot } from '@opencad/worker';
 import { z } from 'zod';
 import { ROLE_RANK, type ProjectRow, type Role } from '../db/repo';
 import type { Deps } from '../deps';
+import type { LiveHub } from '../live/hub';
 import { cleanText, forbidden, HttpError, notFound, parse, requireUser } from '../http';
 
 const Id = z.object({ id: z.string().uuid() });
@@ -25,7 +26,7 @@ export const projectDto = (p: ProjectRow, role: Role) => ({
 const etagFor = (id: string, seq: number) => `"${id}.${seq}"`;
 const matches = (header: string | undefined, tag: string) => !!header && header.split(',').some((t) => t.trim().replace(/^W\//, '') === tag || t.trim() === '*');
 
-export const projectRoutes = async (app: FastifyInstance, deps: Deps) => {
+export const projectRoutes = async (app: FastifyInstance, deps: Deps, hub?: LiveHub) => {
   const { repo, cache, store } = deps;
 
   /** RBAC: resolves the caller's role (cached) and enforces a minimum. 404 when not a member, so ids don't leak. */
@@ -87,6 +88,7 @@ export const projectRoutes = async (app: FastifyInstance, deps: Deps) => {
     const { user } = await access(req, id, 'owner');
     const keys = await repo.deleteProject(id);
     await invalidate(id);
+    await hub?.drop(id);
     await Promise.allSettled(keys.map((k) => store.delete(k)));
     await repo.audit(user.id, 'project.delete', id, { objects: keys.length }, req.ip);
     return reply.code(204).send();
@@ -94,10 +96,11 @@ export const projectRoutes = async (app: FastifyInstance, deps: Deps) => {
 
   // ── Snapshots (cloud save) ──
 
-  const sendSnapshot = async (req: FastifyRequest, reply: import('fastify').FastifyReply, key: string, tag: string) => {
+  /** X-Live-Seq: the live-collaboration op the snapshot includes; a live client catches up from there. */
+  const sendSnapshot = async (req: FastifyRequest, reply: import('fastify').FastifyReply, key: string, tag: string, liveSeq: number) => {
     const gz = await store.get(key);
     if (!gz) throw new HttpError(410, 'GONE', 'Snapshot data is missing');
-    reply.header('ETag', tag).header('Cache-Control', 'private, no-cache').header('Content-Type', 'application/json; charset=utf-8');
+    reply.header('X-Live-Seq', String(liveSeq)).header('ETag', tag).header('Cache-Control', 'private, no-cache').header('Content-Type', 'application/json; charset=utf-8');
     if (/\bgzip\b/.test(String(req.headers['accept-encoding'] ?? ''))) return reply.header('Content-Encoding', 'gzip').header('Vary', 'Accept-Encoding').send(Buffer.from(gz));
     return reply.send(JSON.stringify(decodeSnapshot(gz)));
   };
@@ -111,7 +114,7 @@ export const projectRoutes = async (app: FastifyInstance, deps: Deps) => {
     if (matches(req.headers['if-none-match'], tag)) return reply.header('ETag', tag).code(304).send();
     const rev = await repo.revision(id, p.head_revision);
     if (!rev?.snapshot_key) throw new HttpError(410, 'GONE', 'Snapshot data is missing');
-    return sendSnapshot(req, reply, rev.snapshot_key, tag);
+    return sendSnapshot(req, reply, rev.snapshot_key, tag, rev.live_seq);
   });
 
   /**
@@ -128,6 +131,10 @@ export const projectRoutes = async (app: FastifyInstance, deps: Deps) => {
     if (!m || m[1] !== id) throw new HttpError(412, 'CONFLICT', 'If-Match does not refer to this project');
     const expected = Number(m[2]);
     const body = parse(SaveBody, req.body, 'drawing');
+    const live = await repo.liveState(id);
+    if (hub?.isLive(id) || (live && live.live_seq > live.head_live_seq)) {
+      throw new HttpError(409, 'LIVE_SESSION', 'This drawing is open for live editing; changes sync through the live session');
+    }
     const p = await loadProject(id);
     if (p.head_revision !== expected) {
       return reply.code(412).header('ETag', etagFor(id, p.head_revision)).send({ error: { code: 'CONFLICT', message: 'The drawing was saved elsewhere since you opened it', details: { headRevision: p.head_revision } } });
@@ -144,6 +151,17 @@ export const projectRoutes = async (app: FastifyInstance, deps: Deps) => {
     }
     if (body.label) await repo.audit(user.id, 'project.checkpoint', id, { seq, label: body.label }, req.ip);
     return reply.header('ETag', etagFor(id, seq)).send({ headRevision: seq, bytes: gz.length });
+  });
+
+  /** During a live session, save a (named) version now. Outside one, clients save with PUT …/snapshot. */
+  app.post('/v1/projects/:id/checkpoint', async (req) => {
+    const { id } = parse(Id, req.params, 'project id');
+    const { user } = await access(req, id, 'editor');
+    const body = parse(z.object({ label: z.string().max(120).transform(cleanText).optional() }), req.body ?? {}, 'checkpoint');
+    if (!hub || !(await hub.flush(id, body.label || undefined))) throw new HttpError(409, 'NOT_LIVE', 'This drawing is not in a live session; save it with PUT /snapshot');
+    const p = await repo.project(id);
+    if (body.label) await repo.audit(user.id, 'project.checkpoint', id, { seq: p?.head_revision, label: body.label }, req.ip);
+    return { headRevision: p?.head_revision ?? 0 };
   });
 
   app.get('/v1/projects/:id/revisions', async (req) => {
@@ -163,7 +181,7 @@ export const projectRoutes = async (app: FastifyInstance, deps: Deps) => {
     if (!rev?.snapshot_key) throw notFound('Revision');
     const tag = etagFor(id, seq);
     if (matches(req.headers['if-none-match'], tag)) return reply.header('ETag', tag).code(304).send();
-    return sendSnapshot(req, reply, rev.snapshot_key, tag);
+    return sendSnapshot(req, reply, rev.snapshot_key, tag, rev.live_seq);
   });
 
   // ── Members ──
@@ -185,6 +203,7 @@ export const projectRoutes = async (app: FastifyInstance, deps: Deps) => {
     if (target.id === user.id) throw new HttpError(400, 'VALIDATION', 'You already own this project');
     await repo.setMember(id, target.id, body.role);
     await cache.del(`role:${id}:${target.id}`);
+    hub?.kick(id, target.id);
     await repo.audit(user.id, 'member.set', id, { userId: target.id, role: body.role }, req.ip);
     return { userId: target.id, email: target.email, displayName: target.display_name, role: body.role };
   });
@@ -194,6 +213,7 @@ export const projectRoutes = async (app: FastifyInstance, deps: Deps) => {
     const { user } = await access(req, id, userId === req.user?.id ? 'viewer' : 'owner'); // anyone may leave
     if (!(await repo.removeMember(id, userId))) throw notFound('Member');
     await cache.del(`role:${id}:${userId}`);
+    hub?.kick(id, userId);
     await repo.audit(user.id, 'member.remove', id, { userId }, req.ip);
     return reply.code(204).send();
   });

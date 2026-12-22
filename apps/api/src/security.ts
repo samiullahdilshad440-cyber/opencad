@@ -24,11 +24,11 @@ export const registerSecurity = (app: FastifyInstance, deps: Deps) => {
       if (req.method === 'OPTIONS') {
         reply.header('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,DELETE');
         reply.header('Access-Control-Allow-Headers', 'authorization,content-type,if-match,if-none-match,x-requested-with');
-        reply.header('Access-Control-Expose-Headers', 'etag,retry-after,ratelimit-limit,ratelimit-remaining,location');
+        reply.header('Access-Control-Expose-Headers', 'etag,retry-after,ratelimit-limit,ratelimit-remaining,location,x-live-seq');
         reply.header('Access-Control-Max-Age', '600');
         return reply.code(204).send();
       }
-      reply.header('Access-Control-Expose-Headers', 'etag,retry-after,ratelimit-limit,ratelimit-remaining,location');
+      reply.header('Access-Control-Expose-Headers', 'etag,retry-after,ratelimit-limit,ratelimit-remaining,location,x-live-seq');
     }
 
     // Bearer authentication (cookies never authenticate API calls → no CSRF surface).
@@ -44,7 +44,7 @@ export const registerSecurity = (app: FastifyInstance, deps: Deps) => {
   app.addHook('onRequest', async (req, reply) => {
     const policy = req.routeOptions.config?.rateLimit ?? 'default';
     const subject = policy === 'auth' || !req.user ? `ip:${req.ip}` : `u:${req.user.id}`;
-    const d = await deps.limiter.take(`${policy}:${subject}`, bucketFor(policy, req.user?.tier));
+    const d = await deps.limiter.take(`${policy}:${subject}`, bucketFor(policy, req.user?.tier, config.RATE_LIMIT_SCALE));
     reply.header('RateLimit-Limit', String(d.limit));
     reply.header('RateLimit-Remaining', String(d.remaining));
     if (!d.allowed) {

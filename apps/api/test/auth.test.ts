@@ -10,7 +10,7 @@ afterAll(async () => { await ctx.app.close(); await ctx.deps.close(); });
 describe('health and headers', () => {
   it('reports adapters and sets security headers', async () => {
     const r = await ctx.app.inject({ method: 'GET', url: '/healthz' });
-    expect(r.json()).toEqual({ status: 'ok', db: 'pglite', storage: 'memory', queue: 'inline' });
+    expect(r.json()).toEqual({ status: 'ok', db: 'pglite', storage: 'memory', queue: 'inline', live: { rooms: 0, sessions: 0 } });
     expect(r.headers['content-security-policy']).toContain("default-src 'none'");
     expect(r.headers['x-content-type-options']).toBe('nosniff');
     expect(r.headers['x-frame-options']).toBe('DENY');

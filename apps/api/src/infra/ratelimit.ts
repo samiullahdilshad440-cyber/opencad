@@ -71,7 +71,9 @@ export const POLICIES: Record<Policy, Bucket> = {
   public: { capacity: 20, refillPerSec: 30 / 60 },        // unauthenticated reads (signed files)
 };
 
-export const bucketFor = (policy: Policy, tier: Tier | undefined): Bucket => {
+/** `scale` (RATE_LIMIT_SCALE) multiplies every bucket — for load-test environments, never below 1. */
+export const bucketFor = (policy: Policy, tier: Tier | undefined, scale = 1): Bucket => {
   const b = POLICIES[policy];
-  return tier === 'pro' && policy !== 'auth' ? { capacity: b.capacity * 3, refillPerSec: b.refillPerSec * 3 } : b;
+  const k = (tier === 'pro' && policy !== 'auth' ? 3 : 1) * Math.max(1, scale);
+  return k === 1 ? b : { capacity: b.capacity * k, refillPerSec: b.refillPerSec * k };
 };

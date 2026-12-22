@@ -80,6 +80,24 @@ CREATE TABLE audit_log (
 CREATE INDEX audit_log_actor ON audit_log(actor_id, created_at);
 `,
   },
+  {
+    id: 2, name: 'live collaboration',
+    sql: `
+ALTER TABLE projects ADD COLUMN live_seq bigint NOT NULL DEFAULT 0;
+ALTER TABLE projects ADD COLUMN live_handle_hwm bigint NOT NULL DEFAULT 0;
+ALTER TABLE revisions ADD COLUMN live_seq bigint NOT NULL DEFAULT 0;
+CREATE TABLE live_ops (
+  project_id uuid NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  seq bigint NOT NULL,
+  author_id uuid REFERENCES users(id) ON DELETE SET NULL,
+  client_id text NOT NULL,
+  client_seq integer NOT NULL,
+  ops jsonb NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (project_id, seq)
+);
+`,
+  },
 ];
 
 export const migrate = async (sql: Sql): Promise<number[]> => {

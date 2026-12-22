@@ -1,12 +1,17 @@
 import cookie from '@fastify/cookie';
+import websocket from '@fastify/websocket';
 import Fastify, { type FastifyInstance } from 'fastify';
 import { createHash } from 'node:crypto';
 import type { Deps } from './deps';
 import { HttpError, sendError } from './http';
 import { authRoutes } from './routes/auth';
+import { LiveHub } from './live/hub';
 import { jobRoutes } from './routes/jobs';
+import { liveRoutes } from './routes/live';
 import { projectRoutes } from './routes/projects';
 import { registerSecurity } from './security';
+
+declare module 'fastify' { interface FastifyInstance { live: LiveHub } }
 
 export const buildServer = async (deps: Deps): Promise<FastifyInstance> => {
   const { config } = deps;
@@ -16,6 +21,7 @@ export const buildServer = async (deps: Deps): Promise<FastifyInstance> => {
     trustProxy: config.TRUST_PROXY,
   });
 
+  await app.register(websocket, { options: { maxPayload: 32 * 1024 * 1024, perMessageDeflate: config.LIVE_WS_DEFLATE ? { threshold: 16 * 1024 } : false } });
   await app.register(cookie, { secret: createHash('sha256').update(`cookie:${config.fileUrlSecret}`).digest('base64url') });
   registerSecurity(app, deps);
 
@@ -32,10 +38,18 @@ export const buildServer = async (deps: Deps): Promise<FastifyInstance> => {
 
   app.get('/healthz', { config: { rateLimit: 'public' } }, async () => ({
     status: 'ok', db: deps.sql.kind, storage: deps.store.kind, queue: deps.queue.kind,
+    live: { rooms: app.live.roomCount, sessions: app.live.sessionCount },
   }));
 
+  const hub = new LiveHub(deps, { checkpointMs: config.LIVE_CHECKPOINT_MS, checkpointOps: config.LIVE_CHECKPOINT_OPS, maxCatchUp: 5000,
+    onError: (err, projectId) => app.log.error({ err, projectId }, 'live ops could not be saved') });
+  app.decorate('live', hub);
+  app.addHook('onClose', async () => { await hub.shutdown(); });
+
   await authRoutes(app, deps);
-  const projects = await projectRoutes(app, deps);
+  const projects = await projectRoutes(app, deps, hub);
+  await liveRoutes(app, deps, hub, projects.access);
   await jobRoutes(app, deps, projects);
+  await hub.recover(app.log);
   return app;
 };

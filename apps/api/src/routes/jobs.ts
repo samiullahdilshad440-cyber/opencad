@@ -77,6 +77,7 @@ export const jobRoutes = async (app: FastifyInstance, deps: Deps, projects: Proj
   app.post('/v1/exports', { config: { rateLimit: 'export' } }, async (req, reply) => {
     const body = parse(ExportBody, req.body, 'export request');
     const { user } = await projects.access(req, body.projectId, 'viewer');
+    await app.live.flush(body.projectId); // export what people see, including live edits not yet checkpointed
     const p = await projects.loadProject(body.projectId);
     if (p.head_revision === 0) throw new HttpError(409, 'EMPTY', 'Save the drawing before exporting it');
     if (body.format === 'dwg' && !config.DWG_CONVERTER_URL) throw new HttpError(501, 'DWG_UNAVAILABLE', 'DWG export is not enabled on this server; export DXF instead');
