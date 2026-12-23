@@ -8,6 +8,7 @@ import { linearDimension, fmtLen } from './annotate';
 import { alignedDimension, radialDimension } from './annotate2';
 import { getDistance, isPoint, selectObjects } from './builtins';
 import { formatNumber } from './coords';
+import { editValues, hasAttributes } from './attributes';
 import { isDimension, nextAnonName } from './dimgroup';
 import { clipboard } from './settings';
 import { takeErased } from './oops';
@@ -418,14 +419,34 @@ const TEXTEDIT: CommandDefinition = {
       const r = yield { type: 'entity', message: 'Select an annotation object', keywords: ['Undo'], allowNone: true };
       if (r.kind !== 'entity') return;
       const e = ctx.doc.require(r.handle);
-      if (e.type === 'TEXT') {
+      if (e.type === 'TEXT' && e.attdef) {
+        // An attribute definition: edit its tag, prompt and default (the Edit Attribute Definition dialog).
+        const d = e.attdef;
+        const tag = yield { type: 'string', message: 'Tag', defaultValue: d.tag };
+        if (tag.kind !== 'string') continue;
+        const prompt = yield { type: 'string', message: 'Prompt', defaultValue: d.prompt, allowNone: true };
+        if (prompt.kind !== 'string' && prompt.kind !== 'none') continue;
+        const def = yield { type: 'string', message: 'Default', defaultValue: d.default, allowNone: true };
+        if (def.kind !== 'string' && def.kind !== 'none') continue;
+        const t = tag.value.trim().toUpperCase() || d.tag;
+        ctx.doc.modifyEntity(e.handle, (x) => (x.type === 'TEXT' ? {
+          ...x, value: t, attdef: { ...d, tag: t, prompt: prompt.kind === 'string' ? prompt.value : d.prompt, default: def.kind === 'string' ? def.value : d.default },
+        } : x));
+      } else if (hasAttributes(e)) {
+        if (ctx.host.editAttributes) { ctx.host.editAttributes(e.handle); return; }
+        yield* editValues(ctx, e as InsertEntity);
+      } else if (e.type === 'TEXT' && e.mtext) {
+        if (ctx.host.editText) { ctx.host.editText(e.handle); return; }
+        const t = yield { type: 'string', message: 'Enter new text (\\P = new paragraph)', defaultValue: e.value.replace(/\n/g, '\\P') };
+        if (t.kind === 'string' && t.value.trim()) ctx.doc.modifyEntity(e.handle, (x) => (x.type === 'TEXT' ? { ...x, value: t.value.replace(/\\P/g, '\n') } : x));
+      } else if (e.type === 'TEXT') {
         const t = yield { type: 'string', message: 'Enter new text', defaultValue: e.value };
         if (t.kind === 'string' && t.value.trim()) ctx.doc.modifyEntity(e.handle, (x) => (x.type === 'TEXT' ? { ...x, value: t.value } : x));
       } else if (isDimension(e)) {
         const t = yield { type: 'string', message: 'Enter dimension text (<> = measured value, . = reset)', defaultValue: e.dim.text ?? '<>' };
         if (t.kind !== 'string') continue;
         try { redoDimension(ctx, e, t.value.trim() === '.' || t.value.trim() === '<>' ? undefined : t.value); } catch (err) { ctx.print((err as Error).message); }
-      } else ctx.print('Select a text or dimension object.');
+      } else ctx.print('Select a text, attribute or dimension object.');
     }
   },
 };
@@ -825,24 +846,34 @@ const UCSICON: CommandDefinition = {
   },
 };
 
-/** ALIASEDIT at the command line: list, add or remove command aliases (kept for this session's engine). */
-export const aliasEditCommand = (aliases: { setAlias(a: string, c: string): void; removeAlias?(a: string): void; list?(): [string, string][] }): CommandDefinition => ({
+/** ALIASEDIT at the command line: list, add or remove command aliases, or Reset your changes. Apps save the changes between sessions. */
+export const aliasEditCommand = (aliases: { customize(a: string, c: string | null): void; list(): [string, string][]; userAliases(): Record<string, string>; resetUserAliases(): number }): CommandDefinition => ({
   name: 'ALIASEDIT', noUndo: true,
   *run(ctx) {
-    const k = yield { type: 'keyword', message: 'Enter an option', keywords: ['Add', 'Remove', 'List'], defaultValue: 'List' };
+    const k = yield { type: 'keyword', message: 'Enter an option', keywords: ['Add', 'Remove', 'List', 'Custom', 'Reset'], defaultValue: 'List' };
     if (k.kind !== 'keyword') return;
+    if (k.value === 'Custom') {
+      const mine = Object.entries(aliases.userAliases());
+      ctx.print(mine.length ? mine.map(([a, c]) => `${a.padEnd(8)} ${c || '(removed)'}`).join('\n') : 'You have not changed any aliases.');
+      return;
+    }
+    if (k.value === 'Reset') {
+      const n = aliases.resetUserAliases();
+      ctx.print(n ? `${n} alias change(s) undone; the built-in aliases are back.` : 'You have not changed any aliases.');
+      return;
+    }
     if (k.value === 'List') {
-      const all = aliases.list?.() ?? [];
+      const all = aliases.list();
       ctx.print(all.length ? all.map(([a, c]) => `${a.padEnd(8)} ${c}`).join('\n') : 'No aliases.');
       return;
     }
     const a = yield { type: 'string', message: 'Enter alias' };
     if (a.kind !== 'string' || !a.value.trim()) return;
     const alias = a.value.trim().toUpperCase();
-    if (k.value === 'Remove') { aliases.removeAlias?.(alias); ctx.print(`Alias ${alias} removed.`); return; }
+    if (k.value === 'Remove') { aliases.customize(alias, null); ctx.print(`Alias ${alias} removed.`); return; }
     const c = yield { type: 'string', message: `Enter command for ${alias}` };
     if (c.kind !== 'string' || !c.value.trim()) return;
-    aliases.setAlias(alias, c.value.trim().toUpperCase());
+    aliases.customize(alias, c.value.trim().toUpperCase());
     ctx.print(`${alias} now runs ${c.value.trim().toUpperCase()}.`);
   },
 });

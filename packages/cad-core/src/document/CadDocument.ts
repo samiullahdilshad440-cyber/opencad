@@ -1,4 +1,4 @@
-import { entityBBox } from '../entities/geometry';
+import { entityBBox, setAttributeDisplay } from '../entities/geometry';
 import {
   defaultLayer, defaultProps, type BlockDef, type CadEntity, type EntityGeometry, type EntityProps, type Handle, type Layer,
 } from '../entities/types';
@@ -109,7 +109,10 @@ export class CadDocument {
         const t = this.touched;
         this.touched = new Set();
         this.committing = true;
-        try { for (const h of CadDocument.commitHooks) h(this, t); } finally { this.committing = false; this.touched.clear(); }
+        try {
+          // Later hooks also see what earlier hooks changed (constraints move geometry, then dimensions follow).
+          for (const h of CadDocument.commitHooks) { h(this, t); for (const x of this.touched) t.add(x); this.touched.clear(); }
+        } finally { this.committing = false; this.touched.clear(); }
       },
     };
     this.layers.set('0', defaultLayer('0'));
@@ -171,10 +174,19 @@ export class CadDocument {
         break;
       case 'sysvar.set':
         this.sysvars[op.name] = op.after;
+        if (op.name === 'ATTMODE') this.applyAttMode();
         break;
     }
     this.pending.push(op);
     if (this.batchDepth === 0) this.flush();
+  }
+
+  /** ATTDISP changed: show or hide attributes and re-measure the references that have them. */
+  private applyAttMode(): void {
+    setAttributeDisplay(typeof this.sysvars.ATTMODE === 'number' ? this.sysvars.ATTMODE : 1);
+    for (const e of this.entities.values()) {
+      if (e.type === 'INSERT' && e.entities.some((c) => c.type === 'TEXT' && c.attdef)) this.index.update(e.handle, entityBBox(e));
+    }
   }
 
   /** Apply + record for undo. */
@@ -393,6 +405,7 @@ export class CadDocument {
       doc.entities.set(e.handle, e);
       doc.bumpHandle(e.handle);
     }
+    setAttributeDisplay(typeof doc.sysvars.ATTMODE === 'number' ? doc.sysvars.ATTMODE : 1);
     doc.index.load(snap.entities.map((e) => [e.handle, entityBBox(e)] as [Handle, BBox]));
     return doc;
   }

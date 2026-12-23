@@ -68,7 +68,7 @@ export const EntitySchema: z.ZodType<CadEntity> = z.discriminatedUnion('type', [
     ...base, type: z.literal('LWPOLYLINE'),
     vertices: z.array(z.object({ x: finite, y: finite, bulge: finite, startWidth: finite.min(0).optional(), endWidth: finite.min(0).optional() })).min(2).max(100_000),
     closed: z.boolean(), constantWidth: z.number().finite().min(0),
-    vport: z.object({ center: Vec2Schema, scale: z.number().finite().positive(), locked: z.boolean().optional(), off: z.boolean().optional() }).optional(),
+    vport: z.object({ center: Vec2Schema, scale: z.number().finite().positive(), locked: z.boolean().optional(), off: z.boolean().optional(), frozen: z.array(z.string().max(255)).max(10_000).optional() }).optional(),
   }),
   z.object({
     ...base, type: z.literal('ELLIPSE'), center: Vec2Schema, majorAxis: Vec2Schema,
@@ -77,6 +77,14 @@ export const EntitySchema: z.ZodType<CadEntity> = z.discriminatedUnion('type', [
   z.object({
     ...base, type: z.literal('TEXT'), position: Vec2Schema, height: positive, rotation: finite,
     value: z.string().max(10_000), style: name,
+    attdef: z.object({
+      tag: z.string().min(1).max(255), prompt: z.string().max(2000), default: z.string().max(10_000),
+      invisible: z.boolean().optional(), constant: z.boolean().optional(), preset: z.boolean().optional(),
+    }).optional(),
+    mtext: z.object({
+      width: z.number().finite().nonnegative(), just: z.enum(['TL', 'TC', 'TR', 'ML', 'MC', 'MR', 'BL', 'BC', 'BR']).optional(),
+      spacing: z.number().finite().positive().max(10).optional(),
+    }).optional(),
   }),
   z.object({ ...base, type: z.literal('3DSOLID'), shape: SolidShapeSchema, matrix: z.array(finite).length(16) }),
   z.object({
@@ -91,6 +99,7 @@ export const EntitySchema: z.ZodType<CadEntity> = z.discriminatedUnion('type', [
   z.object({
     ...base, type: z.literal('INSERT'), block: name, position: Vec2Schema, xAxis: Vec2Schema, yAxis: Vec2Schema,
     entities: z.array(z.lazy(() => EntitySchema)).max(500_000),
+    attribs: z.record(z.string().max(255), z.string().max(10_000)).optional(),
     dim: z.object({
       kind: z.enum(['linear', 'aligned', 'radial', 'diameter', 'angular', 'ordinate', 'leader']),
       p1: Vec2Schema.optional(), p2: Vec2Schema.optional(), loc: Vec2Schema.optional(),
@@ -103,6 +112,7 @@ export const EntitySchema: z.ZodType<CadEntity> = z.discriminatedUnion('type', [
 
 export const BlockDefSchema = z.object({
   name, description: z.string().max(1024), entities: z.array(EntitySchema).max(500_000),
+  xref: z.string().max(1024).optional(),
 }) satisfies z.ZodType<BlockDef>;
 
 export const LayerSchema = z.object({

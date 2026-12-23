@@ -67,7 +67,11 @@ const AUDIT: CommandDefinition = {
 // ─── BURST / NCOPY ───────────────────────────────────────────────────────────
 
 /** Children of a block reference, moved into the drawing with their resolved layer/colour. */
-const placedChildren = (e: Extract<CadEntity, { type: 'INSERT' }>) => insertChildren(e).map(({ handle: _h, ...c }) => c);
+// Attributes become plain text showing their values (BURST), unlike EXPLODE which turns them back into definitions.
+const placedChildren = (e: Extract<CadEntity, { type: 'INSERT' }>) => insertChildren(e).map(({ handle: _h, ...c }) => {
+  if (c.type === 'TEXT' && c.attdef) { const { attdef: _d, ...t } = c; return t; }
+  return c;
+});
 
 const BURST: CommandDefinition = {
   name: 'BURST',

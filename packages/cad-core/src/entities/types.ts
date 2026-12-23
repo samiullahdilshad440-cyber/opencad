@@ -68,6 +68,8 @@ export interface VportMeta {
   scale: number;
   locked?: boolean;
   off?: boolean;
+  /** Layers frozen in this viewport only (VPLAYER / Layer Properties "VP Freeze"). */
+  frozen?: string[];
 }
 /** Ellipse: majorAxis is a vector from center; ratio = minor/major; params in radians. */
 export interface EllipseEntity extends EntityBase {
@@ -75,6 +77,33 @@ export interface EllipseEntity extends EntityBase {
 }
 export interface TextEntity extends EntityBase {
   type: 'TEXT'; position: Vec2; height: number; rotation: number; value: string; style: string;
+  /** Set on an attribute definition (ATTDEF). On its own it shows the tag (`value`); in a block reference, the reference's value. */
+  attdef?: AttDef;
+  /**
+   * Multiline text (MTEXT): `position` is the frame's top-left corner, `value`
+   * holds paragraphs separated by "\n", wrapped to `width` (0 = no wrapping).
+   */
+  mtext?: MTextFrame;
+}
+
+/** An attribute definition: a named, fill-in text field of a block (title block fields, door numbers). */
+export interface MTextFrame {
+  width: number;
+  /** TL TC TR ML MC MR BL BC BR: where the text block hangs from the frame. */
+  just?: string;
+  /** Line spacing factor (1 = 1.6667 × height). */
+  spacing?: number;
+}
+export interface AttDef {
+  /** Upper-case name the value is stored under. */
+  tag: string;
+  prompt: string;
+  default: string;
+  invisible?: boolean;
+  /** Fixed value: not asked for and not editable per reference. */
+  constant?: boolean;
+  /** Takes the default without asking at INSERT. */
+  preset?: boolean;
 }
 
 /** Gradient fill (GRADIENT command): colour 1 is the entity colour. */
@@ -126,6 +155,8 @@ export interface InsertEntity extends EntityBase {
   entities: CadEntity[];
   /** Set when this reference is a dimension (anonymous *D block). */
   dim?: DimMeta;
+  /** Attribute values by tag (blocks with ATTDEFs). */
+  attribs?: Record<string, string>;
 }
 
 /** What a dimension measured: DIMBASELINE/DIMCONTINUE and Properties read it. */
@@ -163,7 +194,11 @@ export interface DimAssoc {
 }
 
 /** Block table entry. Contents are in block coordinates (the base point is the origin). */
-export interface BlockDef { name: string; description: string; entities: CadEntity[] }
+export interface BlockDef {
+  name: string; description: string; entities: CadEntity[];
+  /** External reference: the drawing file this block was attached from (XREF Reload re-reads it). */
+  xref?: string;
+}
 
 export type CadEntity =
   | LineEntity | RayEntity | XlineEntity | CircleEntity | ArcEntity

@@ -34,6 +34,8 @@ export * from './modify/select';
 export * from './commands/dimgroup';
 export * from './commands/all';
 export * from './modify/path';
+export * from './modify/grips';
+export { GRIP_MODES, gripAffine, gripResult, type GripMode } from './commands/gripedit';
 export * from './entities/style';
 export * from './math/mat4';
 export * from './math/ucs';
@@ -56,3 +58,5 @@ export const createSession = (host: CommandHost = {}) => {
 export * from './commands/pro';
 export * from './commands/pro2';
 export * from './layout/layouts';
+export * from './commands/attributes';
+export { constraintList, solveConstraints, type Constraint, type ConRef } from './commands/constraints';

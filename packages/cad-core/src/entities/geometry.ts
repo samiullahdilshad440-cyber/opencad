@@ -7,7 +7,7 @@ import {
 import { add, angleOf, len, polar, scale, type Vec2 } from '../math/vec';
 import { mat4FromAffine2, mat4Multiply } from '../math/mat4';
 import { solidMesh, transformMesh, type SolidMesh } from '../solids/mesh';
-import type { CadEntity, EllipseEntity, HatchEntity, InsertEntity, PolylineEntity, SolidEntity } from './types';
+import type { AttDef, CadEntity, EllipseEntity, HatchEntity, InsertEntity, PolylineEntity, SolidEntity, TextEntity } from './types';
 import { loopPoints, pointInHatch } from './hatch';
 
 /** Huge extent used for bboxes of rays/xlines so they always hit viewport queries. */
@@ -77,12 +77,34 @@ export const insertAffine = (e: InsertEntity): Affine2 => ({ a: e.xAxis.x, b: e.
  * ByBlock properties resolved to the reference's own. Children carry the
  * reference's handle (picking one picks the block). Memoised per entity.
  */
-const insertCache = new WeakMap<InsertEntity, CadEntity[]>();
+let insertCache = new WeakMap<InsertEntity, CadEntity[]>();
+
+/** ATTDISP: 0 hides every attribute, 1 shows the visible ones (normal), 2 shows invisible ones too. */
+let attMode = 1;
+export const setAttributeDisplay = (mode: number): void => {
+  if (mode === attMode) return;
+  attMode = mode;
+  insertCache = new WeakMap();
+};
+export const attributeDisplay = (): number => attMode;
+
+/** The text an attribute shows in a reference, or null when it is hidden. */
+export const attributeText = (e: InsertEntity, d: AttDef): string | null => {
+  if (attMode === 0 || (d.invisible && attMode !== 2)) return null;
+  return d.constant ? d.default : e.attribs?.[d.tag] ?? d.default;
+};
+
 export const insertChildren = (e: InsertEntity): CadEntity[] => {
   let out = insertCache.get(e);
   if (out) return out;
   const m = insertAffine(e);
-  out = e.entities.map((c) => {
+  out = e.entities.flatMap((c0) => {
+    let c = c0;
+    if (c.type === 'TEXT' && c.attdef) {
+      const v = attributeText(e, c.attdef);
+      if (!v) return [];
+      c = { ...c, value: v };
+    }
     const w = transformEntity(c, m) as CadEntity;
     w.handle = e.handle;
     w.space = e.space;
@@ -90,15 +112,52 @@ export const insertChildren = (e: InsertEntity): CadEntity[] => {
     if (w.color.kind === 'aci' && w.color.index === 0) w.color = e.color;
     if (/^byblock$/i.test(w.linetype)) w.linetype = e.linetype;
     if (w.lineweight === -2) w.lineweight = e.lineweight;
-    return w;
+    return [w];
   });
   insertCache.set(e, out);
   return out;
 };
 
-/** Every drawable leaf of an entity (block references expanded, nested ones too). */
+/** Word-wrap one paragraph to `width` (0 = no wrapping); character width ≈ 0.6 × height. */
+export const wrapParagraph = (value: string, height: number, width: number): string[] => {
+  if (!(width > 0)) return [value];
+  const out: string[] = [];
+  let cur = '';
+  for (const w of value.split(/ +/)) {
+    const next = cur ? `${cur} ${w}` : w;
+    if (cur && next.length * height * 0.6 > width) { out.push(cur); cur = w; } else cur = next;
+  }
+  out.push(cur);
+  return out;
+};
+
+const mtextCache = new WeakMap<TextEntity, TextEntity[]>();
+
+/** A multiline text's lines as single-line TEXT, laid out in its frame. */
+export const mtextLines = (e: TextEntity): TextEntity[] => {
+  if (!e.mtext) return [e];
+  let out = mtextCache.get(e);
+  if (out) return out;
+  const { width, just = 'TL', spacing = 1 } = e.mtext;
+  const h = e.height, lh = h * 1.6667 * spacing;
+  const lines = e.value.split(/\r?\n/).flatMap((p) => wrapParagraph(p, h, width));
+  const total = (lines.length - 1) * lh + h;
+  const vy = just[0] === 'T' ? -h : just[0] === 'M' ? total / 2 - h : total - h;
+  const c = Math.cos(e.rotation), s = Math.sin(e.rotation);
+  const { mtext: _m, ...base } = e;
+  out = lines.map((t, i) => {
+    const w = t.length * h * 0.6;
+    const x = just[1] === 'L' ? 0 : just[1] === 'C' ? width / 2 - w / 2 : width - w;
+    const y = vy - i * lh;
+    return { ...base, value: t, position: { x: e.position.x + c * x - s * y, y: e.position.y + s * x + c * y } };
+  }).filter((l) => l.value.trim());
+  mtextCache.set(e, out);
+  return out;
+};
+
+/** Every drawable leaf of an entity (block references and multiline text expanded, nested ones too). */
 export const leafEntities = (e: CadEntity): CadEntity[] =>
-  e.type === 'INSERT' ? insertChildren(e).flatMap(leafEntities) : [e];
+  e.type === 'INSERT' ? insertChildren(e).flatMap(leafEntities) : e.type === 'TEXT' && e.mtext ? mtextLines(e) : [e];
 
 /** Decompose an entity into curve primitives. */
 export const toPrims = (e: CadEntity): Prim[] => {
@@ -156,6 +215,10 @@ export const entityBBox = (e: CadEntity): BBox => {
   if (e.type === 'INSERT') {
     const kids = insertChildren(e);
     return kids.length ? kids.reduce((acc, k) => unionBBox(acc, entityBBox(k)), emptyBBox()) : bboxFromPoints([e.position]);
+  }
+  if (e.type === 'TEXT' && e.mtext) {
+    const ls = mtextLines(e);
+    return ls.length ? ls.reduce((acc, k) => unionBBox(acc, entityBBox(k)), emptyBBox()) : bboxFromPoints([e.position]);
   }
   if (e.type === 'TEXT') {
     // Approximate extents (true extents need font metrics — renderer refines).
@@ -257,6 +320,7 @@ export const transformEntity = <T extends CadEntity>(e: T, m: Affine2): T => {
       // MIRRTEXT=0 behaviour: text stays readable; only its insertion point is reflected.
       out.position = apply(m, out.position);
       out.height *= s;
+      if (out.mtext) out.mtext = { ...out.mtext, width: out.mtext.width * s };
       if (!flip) out.rotation = rotOf(out.rotation);
       break;
     }
@@ -270,4 +334,57 @@ export const entityLength = (e: CadEntity): number => {
     if (p.kind === 'line') return Number.isFinite(p.t0) && Number.isFinite(p.t1) ? acc + len(p.d) * (p.t1 - p.t0) : Infinity;
     return acc + p.r * arcSweep(p);
   }, 0);
+};
+
+/** Global width, or any segment with its own start/end width (PLINE Width, arrows). */
+export const isWidePolyline = (e: PolylineEntity): boolean =>
+  e.constantWidth > 0 || e.vertices.some((v) => (v.startWidth ?? 0) > 0 || (v.endWidth ?? 0) > 0);
+
+/**
+ * A wide polyline's outline for plotting: one closed polygon per segment
+ * (tapering with its start/end widths, arcs sampled to `tol`) plus bevel
+ * triangles at the joins. Each polygon is filled on its own.
+ */
+export const widePolylinePolygons = (e: PolylineEntity, tol: number): { x: number; y: number }[][] => {
+  const out: { x: number; y: number }[][] = [];
+  const vs = e.vertices, n = e.closed ? vs.length : vs.length - 1;
+  type Ends = { l: { x: number; y: number }; r: { x: number; y: number } };
+  let prev: Ends | null = null;
+  let first: Ends | null = null;
+  for (let i = 0; i < n; i++) {
+    const a = vs[i]!, b = vs[(i + 1) % vs.length]!;
+    const chord = Math.hypot(b.x - a.x, b.y - a.y);
+    if (chord < 1e-12) continue;
+    const hw0 = (a.startWidth ?? e.constantWidth) / 2, hw1 = (a.endWidth ?? e.constantWidth) / 2;
+    const pts: { p: { x: number; y: number }; nx: number; ny: number }[] = [];
+    if (Math.abs(a.bulge) < 1e-12) {
+      const nx = -(b.y - a.y) / chord, ny = (b.x - a.x) / chord;
+      pts.push({ p: a, nx, ny }, { p: b, nx, ny });
+    } else {
+      const sweep = 4 * Math.atan(a.bulge);
+      const r = chord / (2 * Math.abs(Math.sin(sweep / 2)));
+      const hh = r * Math.cos(sweep / 2) * Math.sign(a.bulge);
+      const cx = (a.x + b.x) / 2 - ((b.y - a.y) / chord) * hh, cy = (a.y + b.y) / 2 + ((b.x - a.x) / chord) * hh;
+      const a0 = Math.atan2(a.y - cy, a.x - cx);
+      const R = r + Math.max(hw0, hw1);
+      const step = R > tol ? 2 * Math.acos(Math.max(-1, 1 - tol / R)) : Math.PI / 4;
+      const k = Math.min(1024, Math.max(4, Math.ceil(Math.abs(sweep) / Math.max(step, 1e-3))));
+      const sg = Math.sign(sweep);
+      for (let j = 0; j <= k; j++) {
+        const t = a0 + (sweep * j) / k;
+        pts.push({ p: { x: cx + r * Math.cos(t), y: cy + r * Math.sin(t) }, nx: -Math.cos(t) * sg, ny: -Math.sin(t) * sg });
+      }
+    }
+    const last = pts.length - 1;
+    const left = pts.map((s, j) => { const w = hw0 + ((hw1 - hw0) * j) / last; return { x: s.p.x + s.nx * w, y: s.p.y + s.ny * w }; });
+    const right = pts.map((s, j) => { const w = hw0 + ((hw1 - hw0) * j) / last; return { x: s.p.x - s.nx * w, y: s.p.y - s.ny * w }; });
+    if (hw0 > 0 || hw1 > 0) out.push([...left, ...right.reverse()]);
+    right.reverse();
+    if (prev && hw0 > 0) { out.push([a, prev.l, left[0]!], [a, prev.r, right[0]!]); }
+    if (!first) first = { l: left[0]!, r: right[0]! };
+    prev = { l: left[last]!, r: right[last]! };
+  }
+  const p = prev as Ends | null, f = first as Ends | null;
+  if (e.closed && p && f) { const v = vs[0]!; out.push([v, p.l, f.l], [v, p.r, f.r]); }
+  return out;
 };

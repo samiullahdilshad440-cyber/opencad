@@ -317,7 +317,7 @@ export const writeDxf = (snap: DocumentSnapshot): WriteResult => {
   };
 
   // R12 export writes block references as their (exploded) contents.
-  const flatEntities = snap.entities.flatMap((e) => (e.type === 'INSERT' ? (inserts++, leafEntities(e)) : [e]));
+  const flatEntities = snap.entities.flatMap((e) => (e.type === 'INSERT' ? (inserts++, leafEntities(e)) : leafEntities(e)));
   for (const e of flatEntities) {
     if ((e.space ?? 'model') !== 'model') continue;
     switch (e.type) {

@@ -23,7 +23,24 @@ export interface LayoutDef {
   paper: PaperSize;
   /** Title block and first viewport have been created (first visit). */
   init?: boolean;
+  /** Plot style table used when this layout is plotted (PAGESETUP). */
+  plotStyle?: string;
 }
+
+/**
+ * Built-in plot style tables (CTB): acad.ctb plots object colours,
+ * monochrome.ctb plots everything black, grayscale.ctb converts colours to
+ * greys, and screening 50%.ctb lightens everything by half.
+ */
+export const PLOT_STYLES = ['acad.ctb', 'monochrome.ctb', 'grayscale.ctb', 'screening 50%.ctb'] as const;
+export type PlotStyleName = (typeof PLOT_STYLES)[number];
+
+/** A named page setup (PAGESETUP Save/Restore): paper, orientation and plot style, reusable across layouts. */
+export interface NamedPageSetup { name: string; paper: PaperSize; plotStyle: string }
+
+export const pageSetups = (doc: CadDocument): NamedPageSetup[] =>
+  Array.isArray(doc.sysvars._PAGESETUPS) ? (doc.sysvars._PAGESETUPS as NamedPageSetup[]) : [];
+export const savePageSetups = (doc: CadDocument, list: NamedPageSetup[]): void => doc.setSysVar('_PAGESETUPS', list);
 
 /** Sheet sizes in mm, landscape (w ≥ h). */
 export const PAPER_SIZES: PaperSize[] = [
@@ -75,6 +92,36 @@ export const vportBox = (e: PolylineEntity): BBox => {
   for (const v of e.vertices) { minX = Math.min(minX, v.x); minY = Math.min(minY, v.y); maxX = Math.max(maxX, v.x); maxY = Math.max(maxY, v.y); }
   return { minX, minY, maxX, maxY };
 };
+
+/**
+ * A non-rectangular viewport's clip outline in paper units (arcs sampled), or
+ * null for a plain axis-aligned rectangle.
+ */
+export const vportOutline = (e: PolylineEntity): Vec2[] | null => {
+  const vs = e.vertices;
+  if (vs.length === 4 && vs.every((v) => !v.bulge)) {
+    const b = vportBox(e), eps = 1e-9 * Math.max(1, b.maxX - b.minX, b.maxY - b.minY);
+    const onCorner = vs.every((v) => (Math.abs(v.x - b.minX) < eps || Math.abs(v.x - b.maxX) < eps) && (Math.abs(v.y - b.minY) < eps || Math.abs(v.y - b.maxY) < eps));
+    if (onCorner) return null;
+  }
+  const out: Vec2[] = [];
+  vs.forEach((a, i) => {
+    out.push({ x: a.x, y: a.y });
+    if (!a.bulge) return;
+    const b = vs[(i + 1) % vs.length]!;
+    const chord = Math.hypot(b.x - a.x, b.y - a.y);
+    if (chord < 1e-12) return;
+    const sweep = 4 * Math.atan(a.bulge), r = chord / (2 * Math.abs(Math.sin(sweep / 2)));
+    const hh = r * Math.cos(sweep / 2) * Math.sign(a.bulge);
+    const cx = (a.x + b.x) / 2 - ((b.y - a.y) / chord) * hh, cy = (a.y + b.y) / 2 + ((b.x - a.x) / chord) * hh;
+    const a0 = Math.atan2(a.y - cy, a.x - cx), k = Math.max(4, Math.ceil(Math.abs(sweep) / (Math.PI / 32)));
+    for (let j = 1; j < k; j++) out.push({ x: cx + r * Math.cos(a0 + (sweep * j) / k), y: cy + r * Math.sin(a0 + (sweep * j) / k) });
+  });
+  return out;
+};
+
+/** Is the layer frozen in this viewport (VPLAYER)? */
+export const vpFrozen = (vp: ViewportEntity, layer: string): boolean => !!vp.vport.frozen?.some((l) => l.toUpperCase() === layer.toUpperCase());
 
 /** Paper point → model point through a viewport. */
 export const paperToModel = (vp: ViewportEntity, p: Vec2): Vec2 => {

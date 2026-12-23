@@ -1,6 +1,6 @@
 import { memo, useState } from 'react';
 import {
-  deg2rad, entityLength, hatchArea, isDimension, hatchRings, unitsLabel, formatNumber, mat4Det3, normAngle, rad2deg, shapeVolume, type CadEntity, type Color, type EntityType,
+  attributeRows, deg2rad, entityLength, hasAttributes, hatchArea, isDimension, hatchRings, unitsLabel, formatNumber, mat4Det3, normAngle, rad2deg, shapeVolume, type CadEntity, type Color, type EntityType,
 } from '@opencad/cad-core';
 import { colorLabel, LINEWEIGHTS, lineweightLabel, STANDARD_COLORS } from '../../cad/colors';
 import { editEntities, applyProp } from '../../state/actions';
@@ -257,7 +257,20 @@ export const PropertiesPalette = memo(function PropertiesPalette() {
                 }} />
               </Field>
             )}
-            {singleType === 'TEXT' && (
+            {singleType === 'INSERT' && ents.length === 1 && hasAttributes(ents[0]!) && attributeRows(ents[0] as In).map((r) => (
+              <Field key={r.tag} label={r.tag}>
+                <ValueInput value={r.value} onCommit={(v) => edit((x) => ({ ...(x as In), attribs: { ...(x as In).attribs, [r.tag]: v } }))} />
+              </Field>
+            ))}
+            {singleType === 'TEXT' && ents.length === 1 && (ents[0] as Tx).attdef && (['tag', 'prompt', 'default'] as const).map((k) => (
+              <Field key={k} label={k === 'tag' ? 'Tag' : k === 'prompt' ? 'Prompt' : 'Default'}>
+                <ValueInput value={(ents[0] as Tx).attdef![k]} onCommit={(v) => edit((x) => {
+                  const t = x as Tx, d = { ...t.attdef!, [k]: k === 'tag' ? v.trim().toUpperCase() || t.attdef!.tag : v };
+                  return { ...t, attdef: d, value: d.tag };
+                })} />
+              </Field>
+            ))}
+            {singleType === 'TEXT' && !(ents.length === 1 && (ents[0] as Tx).attdef) && (
               <Field label="Contents"><ValueInput value={same(ents, (e) => (e as Tx).value)} onCommit={(v) => edit((x) => ({ ...(x as Tx), value: v }))} /></Field>
             )}
           </Section>

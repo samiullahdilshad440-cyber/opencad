@@ -53,7 +53,8 @@ export interface LayoutFrame {
   space: string;
   sheet: Rect;
   shadow: Rect;
-  viewports: { clip: Rect; view: View3 }[];
+  /** `frozen`: layers frozen in this viewport only (VPLAYER); `outline`: a non-rectangular viewport's edge in screen pixels. */
+  viewports: { clip: Rect; view: View3; frozen?: string[]; outline?: { x: number; y: number }[] }[];
   /** Pass that shows selection, hover and move previews: the sheet, or a viewport index. */
   active: 'paper' | number;
 }
@@ -175,6 +176,11 @@ export class CadRenderer {
   private offDoc: (() => void) | null = null;
   private chunks = new Map<string, Chunk>();
   private entityChunk = new Map<Handle, Chunk>();
+  /**
+   * Model space as seen by viewports that freeze layers (VPLAYER): extra chunk
+   * sets ("model#<layers>") that skip those layers, kept in step with edits.
+   */
+  private variants = new Map<string, { exclude: Set<string>; chunkOf: Map<Handle, Chunk> }>();
   private infinite = new Set<Handle>();
   private solids = new Map<Handle, THREE.Mesh>();
   private solidZ = new Map<Handle, [number, number]>();
@@ -218,7 +224,7 @@ export class CadRenderer {
   stats = { chunks: 0, visibleChunks: 0, segments: 0, glyphs: 0, buildMs: 0, frameMs: 0 };
 
   constructor(canvas: HTMLCanvasElement) {
-    this.gl = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true, premultipliedAlpha: false, powerPreference: 'high-performance' });
+    this.gl = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true, premultipliedAlpha: false, powerPreference: 'high-performance', stencil: true });
     this.gl.autoClear = false;
     this.gl.setClearColor(0x000000, 0);
     this.atlas = new GlyphAtlas();
@@ -297,8 +303,14 @@ export class CadRenderer {
 
   private place(e: CadEntity): void {
     if (e.type === 'RAY' || e.type === 'XLINE') { if ((e.space ?? 'model') === 'model') { this.infinite.add(e.handle); this.inf.key = ''; } return; }
-    const b = this.doc!.index.bboxOf(e.handle) ?? entityBBox(e);
     const space = e.space ?? 'model';
+    this.entityChunk.set(e.handle, this.placeIn(space, e));
+    if (space === 'model' && e.type !== '3DSOLID') for (const [k, v] of this.variants) v.chunkOf.set(e.handle, this.placeIn(k, e));
+    if (e.type === '3DSOLID') this.dirtySolids.add(e.handle);
+  }
+
+  private placeIn(space: string, e: CadEntity): Chunk {
+    const b = this.doc!.index.bboxOf(e.handle) ?? entityBBox(e);
     const key = this.chunkKey(space, (b.minX + b.maxX) / 2, (b.minY + b.maxY) / 2);
     let c = this.chunks.get(key);
     if (!c) {
@@ -311,14 +323,40 @@ export class CadRenderer {
     }
     c.handles.add(e.handle);
     c.dirty = c.urgent = true;
-    this.entityChunk.set(e.handle, c);
-    if (e.type === '3DSOLID') this.dirtySolids.add(e.handle);
+    return c;
+  }
+
+  /** The chunk set a viewport draws from: plain model space, or a variant without its frozen layers. */
+  private variantSpace(frozen: string[] | undefined): string {
+    if (!frozen?.length) return 'model';
+    const key = `model#${[...frozen].sort().join('\u0001')}`;
+    if (!this.variants.has(key)) {
+      const v = { exclude: new Set(frozen), chunkOf: new Map<Handle, Chunk>() };
+      this.variants.set(key, v);
+      for (const e of this.doc!.entities.values()) {
+        if ((e.space ?? 'model') === 'model' && e.type !== 'RAY' && e.type !== 'XLINE' && e.type !== '3DSOLID') v.chunkOf.set(e.handle, this.placeIn(key, e));
+      }
+    }
+    return key;
+  }
+
+  /** Drop variant chunk sets no viewport on screen uses. */
+  private pruneVariants(used: Set<string>): void {
+    for (const k of [...this.variants.keys()]) {
+      if (used.has(k)) continue;
+      this.variants.delete(k);
+      for (const c of [...this.chunks.values()]) if (c.space === k) { this.disposeChunk(c); this.chunks.delete(c.key); }
+    }
   }
 
   private unplace(h: Handle): void {
     if (this.infinite.delete(h)) { this.inf.key = ''; return; }
     const c = this.entityChunk.get(h);
     if (c) { c.handles.delete(h); c.dirty = c.urgent = true; this.entityChunk.delete(h); }
+    for (const v of this.variants.values()) {
+      const vc = v.chunkOf.get(h);
+      if (vc) { vc.handles.delete(h); vc.dirty = vc.urgent = true; v.chunkOf.delete(h); }
+    }
     if (this.solidZ.delete(h) || this.solids.has(h)) this.dirtySolids.add(h);
   }
 
@@ -333,7 +371,7 @@ export class CadRenderer {
         case 'entity.modify': this.unplace(op.before.handle); this.place(op.after); touched.add(op.after.handle); break;
         case 'layer.create': case 'layer.modify': case 'layer.delete': all = true; break;
         case 'sysvar.set':
-          if (op.name === 'ISOLINES') all = true;
+          if (op.name === 'ISOLINES' || op.name === 'ATTMODE') all = true;
           if (op.name === 'UCSORG' || op.name === 'UCSANG' || op.name === 'GRIDMODE') this.grid.key = '';
           break;
       }
@@ -370,6 +408,7 @@ export class CadRenderer {
     for (const c of this.chunks.values()) this.disposeChunk(c);
     this.chunks.clear();
     this.entityChunk.clear();
+    this.variants.clear();
     this.infinite.clear();
     for (const m of this.solids.values()) this.scene.remove(m);
     this.solids.clear();
@@ -473,6 +512,7 @@ export class CadRenderer {
     fb.reset(c.origin.x, c.origin.y);
     const ctx = { layers: doc.layers, lod, isolines: (doc.sysvars.ISOLINES as number) ?? 4, unit: patternUnit(doc.sysvars.INSUNITS) };
     const box = { minX: Infinity, minY: Infinity, minZ: 0, maxX: -Infinity, maxY: -Infinity, maxZ: 0 };
+    const exclude = this.variants.get(c.space)?.exclude;
     for (const h of c.handles) {
       const e = doc.entities.get(h);
       if (!e) continue;
@@ -487,10 +527,10 @@ export class CadRenderer {
         this.extCache = null;
         box.minZ = Math.min(box.minZ, z[0]); box.maxZ = Math.max(box.maxZ, z[1]);
       }
-      if (!this.isVisible(e)) continue;
+      if (!this.isVisible(e) || exclude?.has(e.layer)) continue;
       // Block references draw their contents (nested ones too); each piece obeys its own layer.
-      for (const leaf of e.type === 'INSERT' ? leafEntities(e) : [e]) {
-        if (leaf !== e && !this.isVisible(leaf)) continue;
+      for (const leaf of leafEntities(e)) {
+        if (leaf !== e && (!this.isVisible(leaf) || exclude?.has(leaf.layer))) continue;
         tessellateEntity(leaf, b, ctx);
         if (hasFill(leaf)) fillEntity(fb, leaf, doc.layers, lod);
         if (leaf.type === 'TEXT' && leaf.height / lod >= 2) tb.add(leaf, doc.layers);
@@ -726,6 +766,36 @@ export class CadRenderer {
     return r;
   }
 
+  // Non-rectangular viewports: the outline is written to the stencil buffer and the pass drawn only inside it.
+  private maskScene = new THREE.Scene();
+  private maskCam = new THREE.OrthographicCamera(0, 1, 0, 1, -1, 1);
+  private maskMat = new THREE.MeshBasicMaterial({
+    colorWrite: false, depthWrite: false, depthTest: false, side: THREE.DoubleSide,
+    stencilWrite: true, stencilFunc: THREE.AlwaysStencilFunc, stencilRef: 1, stencilZPass: THREE.ReplaceStencilOp,
+  });
+
+  private renderClipped(outline: { x: number; y: number }[], cam: THREE.Camera): void {
+    const gl = this.gl, W = this.width, H = this.height;
+    const tris = THREE.ShapeUtils.triangulateShape(outline.map((p) => new THREE.Vector2(p.x, p.y)), []);
+    const pos = new Float32Array(tris.length * 9);
+    tris.forEach((t, i) => t.forEach((k, j) => { const p = outline[k]!; pos.set([p.x, p.y, 0], i * 9 + j * 3); }));
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    const mask = new THREE.Mesh(geo, this.maskMat);
+    mask.frustumCulled = false;
+    this.maskScene.add(mask);
+    Object.assign(this.maskCam, { left: 0, right: W, top: 0, bottom: H });
+    this.maskCam.updateProjectionMatrix();
+    gl.clear(false, false, true);
+    gl.render(this.maskScene, this.maskCam);
+    this.maskScene.remove(mask);
+    geo.dispose();
+    const mats = new Set<THREE.Material>();
+    this.scene.traverse((o) => { const m = (o as THREE.Mesh).material; if (m) for (const x of Array.isArray(m) ? m : [m]) mats.add(x); });
+    for (const m of mats) Object.assign(m, { stencilWrite: true, stencilFunc: THREE.EqualStencilFunc, stencilRef: 1, stencilZPass: THREE.KeepStencilOp, stencilFail: THREE.KeepStencilOp, stencilZFail: THREE.KeepStencilOp });
+    try { gl.render(this.scene, cam); } finally { for (const m of mats) m.stencilWrite = false; }
+  }
+
   private setupCamera(view: View3, w: number, h: number): THREE.Camera {
     const R = this.sceneRadius(view);
     const b = view.back;
@@ -771,14 +841,20 @@ export class CadRenderer {
     const q = lodView.q;
     const key = `${lodView.target.x},${lodView.target.y},${lodView.target.z},${q.x},${q.y},${q.z},${q.w},${lodView.scale},${lodView.width},${lodView.height},${lodView.perspective}`;
     if (key !== this.viewKey) { this.viewKey = key; this.viewChangedAt = t0; this.lodCheckPending = true; }
+    const vpSpaces = L ? L.viewports.map((vp) => this.variantSpace(vp.frozen)) : [];
+    this.pruneVariants(new Set(vpSpaces));
+    const variantViews = new Map<string, View3>();
+    vpSpaces.forEach((k, i) => { if (k !== 'model' && !variantViews.has(k)) variantViews.set(k, L!.viewports[i]!.view); });
     if (this.lodCheckPending && t0 - this.viewChangedAt > 150) {
       this.lodCheckPending = false;
       this.checkLod(lodView);
       if (L) this.checkLod(L.paperView, L.space);
+      for (const [k, v] of variantViews) this.checkLod(v, k);
     }
 
-    let pending = (!L || L.viewports.length) ? this.buildDirty(lodView) : false;
+    let pending = (!L || vpSpaces.includes('model')) ? this.buildDirty(lodView) : false;
     if (L) pending = this.buildDirty(L.paperView, L.space) || pending;
+    for (const [k, v] of variantViews) pending = this.buildDirty(v, k) || pending;
     this.syncSolids(st.faces, st.silhouettes);
     if (this.atlas.version !== this.atlasVersion) { this.atlasVersion = this.atlas.version; this.atlasTex.needsUpdate = true; }
 
@@ -836,8 +912,9 @@ export class CadRenderer {
         if (!c) return;
         scissor(c);
         gl.clear(false, true, false);
-        this.preparePass(vp.view, 'model', L.active === i, false, p.ucs, false);
-        gl.render(this.scene, this.setupCamera(vp.view, W, H));
+        this.preparePass(vp.view, vpSpaces[i]!, L.active === i, false, p.ucs, false);
+        if (vp.outline && vp.outline.length >= 3) this.renderClipped(vp.outline, this.setupCamera(vp.view, W, H));
+        else gl.render(this.scene, this.setupCamera(vp.view, W, H));
       });
       gl.setScissorTest(false);
       gl.clear(false, true, false);
@@ -847,7 +924,7 @@ export class CadRenderer {
     }
     this.stats.chunks = this.chunks.size;
     this.stats.frameMs = performance.now() - t0;
-    const spaces = new Set(L ? [L.space, ...(L.viewports.length ? ['model'] : [])] : ['model']);
+    const spaces = new Set(L ? [L.space, ...vpSpaces] : ['model']);
     pending ||= this.lodCheckPending || [...this.chunks.values()].some((c) => c.dirty && spaces.has(c.space));
     return pending;
   }
@@ -869,7 +946,7 @@ export class CadRenderer {
       }
       if (on) { this.stats.visibleChunks++; this.stats.segments += c.segs; this.stats.glyphs += c.text ? (c.text.geometry as THREE.InstancedBufferGeometry).instanceCount : 0; }
     }
-    const model = space === 'model';
+    const model = space === 'model' || space.startsWith('model#');
     for (const [, mesh] of this.solids) {
       mesh.visible = model;
       if (!model) continue;

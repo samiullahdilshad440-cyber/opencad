@@ -224,7 +224,7 @@ const UNITS: CommandDefinition = {
 
 /** System variables a user may set from the command line, with their value kind. */
 const SETTABLE: Record<string, 'number' | 'int' | 'bool' | 'length' | 'angle' | 'layer'> = {
-  CLAYER: 'layer', DIMASSOC: 'int', DIMDLI: 'length', PICKSTYLE: 'int', TRIMMODE: 'int', COPYMODE: 'int', PLINEWID: 'length',
+  CLAYER: 'layer', DIMASSOC: 'int', ATTREQ: 'int', ATTMODE: 'int', ATTDIA: 'int', DIMDLI: 'length', PICKSTYLE: 'int', TRIMMODE: 'int', COPYMODE: 'int', PLINEWID: 'length',
   CHAMFERA: 'length', CHAMFERB: 'length', FILLMODE: 'bool', LIMCHECK: 'bool', PICKFIRST: 'bool', DIMCEN: 'length',
   ELEVATION: 'length', TEXTSIZE: 'length', DELOBJ: 'int', LTSCALE: 'number', ISOLINES: 'int',
   DIMSCALE: 'number', DIMTXT: 'length', DIMASZ: 'length', DIMTSZ: 'length', DIMEXO: 'length', DIMEXE: 'length', DIMGAP: 'length',

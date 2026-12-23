@@ -485,10 +485,12 @@ const MTEXT: CommandDefinition = {
       width = Math.abs(dot(d, dirv(rotation)));
       break;
     }
-    const paragraphs = yield* textLines('Enter text');
-    if (!paragraphs.length) return;
-    // Frame origin: top-left corner for TL, adjusted so the chosen justification hangs off the first pick.
-    placeLines(ctx, a.point, width, paragraphs.flatMap((p) => wrapText(p, height, width)), height, rotation, just);
+    const t = yield { type: 'string', message: 'Enter text (\\P = new paragraph)', allowNone: true, multiline: true };
+    if (t.kind !== 'string') return;
+    const value = t.value.replace(/\\P/g, '\n').replace(/\r\n?/g, '\n').replace(/\s+$/, '');
+    if (!value.trim()) return;
+    // One MTEXT object: the frame's top-left corner, wrapped to the frame width.
+    ctx.doc.addEntity({ type: 'TEXT', position: a.point, height, rotation, value, style: 'Standard', mtext: { width, ...(just !== 'TL' && { just }) } });
   },
 };
 

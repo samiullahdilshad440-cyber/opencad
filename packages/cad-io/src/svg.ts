@@ -21,10 +21,13 @@ export const writeSvg = (snap: DocumentSnapshot, opts: PlotOptions & { title?: s
   const pad = plot.sheet ? 0 : Math.max(plot.maxX - plot.minX, plot.maxY - plot.minY) * 0.02;
   const x0 = plot.minX - pad, y0 = -(plot.maxY + pad), w = plot.maxX - plot.minX + 2 * pad, h = plot.maxY - plot.minY + 2 * pad;
   const clips = new Map<string, string>();
-  const clipAttr = (c: { minX: number; minY: number; maxX: number; maxY: number } | undefined) => {
+  const clipAttr = (c: { minX: number; minY: number; maxX: number; maxY: number; poly?: { x: number; y: number }[] } | undefined) => {
     if (!c) return '';
-    const k = `${c.minX},${c.minY},${c.maxX},${c.maxY}`;
-    if (!clips.has(k)) clips.set(k, `<clipPath id="vp${clips.size + 1}"><rect x="${n(c.minX)}" y="${n(-c.maxY)}" width="${n(c.maxX - c.minX)}" height="${n(c.maxY - c.minY)}"/></clipPath>`);
+    const k = `${c.minX},${c.minY},${c.maxX},${c.maxY},${c.poly?.map((p) => `${p.x},${p.y}`).join(';') ?? ''}`;
+    const shape = c.poly
+      ? `<polygon points="${c.poly.map((p) => `${n(p.x)},${n(-p.y)}`).join(' ')}"/>`
+      : `<rect x="${n(c.minX)}" y="${n(-c.maxY)}" width="${n(c.maxX - c.minX)}" height="${n(c.maxY - c.minY)}"/>`;
+    if (!clips.has(k)) clips.set(k, `<clipPath id="vp${clips.size + 1}">${shape}</clipPath>`);
     return ` clip-path="url(#vp${[...clips.keys()].indexOf(k) + 1})"`;
   };
   const mmW = w / upm, mmH = h / upm;

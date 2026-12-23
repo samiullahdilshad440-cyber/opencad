@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from 'react';
 import type { PaperSize } from '@opencad/cad-io';
-import { getLayout } from '@opencad/cad-core';
+import { getLayout, PLOT_STYLES } from '@opencad/cad-core';
 import {
   deleteProject, doSignIn, doSignOut, doSignUp, finishRecovery, listMembers, listProjects, listRevisions, openProject, openRecovered, reloadLatest, renameProject,
   restoreRevision, saveAsCloudProject, shareWith, startServerExport, unshare, uploadForImport, useCloud,
@@ -228,12 +228,14 @@ const ExportDialog = () => {
   const [error, setError] = useState<string | null>(null);
   // On a layout tab, SVG/PDF plot that sheet 1:1 by default (like PLOT "Layout").
   const tab = useUi((s) => s.layout);
-  const sheet = tab !== 'Model' ? getLayout(useUi.getState().doc, tab)?.paper : undefined;
+  const layoutDef = tab !== 'Model' ? getLayout(useUi.getState().doc, tab) : undefined;
+  const sheet = layoutDef?.paper;
+  const [plotStyle, setPlotStyle] = useState<string>(layoutDef?.plotStyle ?? 'monochrome.ctb');
   const [what, setWhat] = useState<'layout' | 'extents'>(sheet ? 'layout' : 'extents');
   const plotLayout = format !== 'dxf' && sheet && what === 'layout';
   const go = async () => {
     setError(null);
-    if (where === 'browser' || plotLayout) { exportLocal(format, { paper, ...(plotLayout && { layout: tab }) }); close(); return; }
+    if (where === 'browser' || plotLayout) { exportLocal(format, { paper, plotStyle, ...(plotLayout && { layout: tab }) }); close(); return; }
     try { await startServerExport(format, paper, setJob); } catch (e) { setError(errText(e)); }
   };
   return (
@@ -256,7 +258,14 @@ const ExportDialog = () => {
           <select className="bg-chrome-900 border border-chrome-500 rounded-sm px-1 h-6" value={paper} onChange={(e) => setPaper(e.target.value as PaperSize)}>
             {['A4', 'A3', 'A2', 'A1', 'A0', 'LETTER', 'TABLOID'].map((p) => <option key={p}>{p}</option>)}
           </select>
-          <span className="text-[11px] text-ink-dim">landscape · fit to paper · monochrome</span>
+          <span className="text-[11px] text-ink-dim">landscape · fit to paper</span>
+        </label>
+      )}
+      {format !== 'dxf' && (
+        <label className="flex items-center gap-2 mb-3">Plot style table
+          <select className="bg-chrome-900 border border-chrome-500 rounded-sm px-1 h-6" value={plotStyle} onChange={(e) => setPlotStyle(e.target.value)}>
+            {PLOT_STYLES.map((p) => <option key={p}>{p}</option>)}
+          </select>
         </label>
       )}
       <fieldset className="flex flex-col gap-1 mb-3">

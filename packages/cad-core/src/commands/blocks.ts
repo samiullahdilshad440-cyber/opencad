@@ -1,6 +1,6 @@
 import type { CadDocument } from '../document/CadDocument';
 import { insertAffine, transformEntity } from '../entities/geometry';
-import type { BlockDef, CadEntity, EntityBase, Handle, InsertEntity } from '../entities/types';
+import type { AttDef, BlockDef, CadEntity, EntityBase, Handle, InsertEntity, TextEntity } from '../entities/types';
 import type { Affine2 } from '../math/affine';
 import { rad2deg } from '../math/angle';
 import type { Vec2 } from '../math/vec';
@@ -51,16 +51,46 @@ export const defineBlock = (doc: CadDocument, def: BlockDef): number => {
   return updated;
 };
 
+/** A block's attribute definitions, in drawing order. */
+export const attDefs = (def: { entities: CadEntity[] }): (TextEntity & { attdef: AttDef })[] =>
+  def.entities.filter((e): e is TextEntity & { attdef: AttDef } => e.type === 'TEXT' && !!e.attdef);
+
+/** Values for a new reference: the given ones, defaults for the rest (constants are never stored). */
+export const attribDefaults = (def: { entities: CadEntity[] }, given: Record<string, string> = {}): Record<string, string> | undefined => {
+  const out: Record<string, string> = {};
+  for (const t of attDefs(def)) if (!t.attdef.constant) out[t.attdef.tag] = given[t.attdef.tag] ?? t.attdef.default;
+  return Object.keys(out).length ? out : undefined;
+};
+
 /** Place a reference to a defined block. */
-export const insertBlock = (doc: CadDocument, name: string, at: Vec2, scale = 1, rotation = 0, props: Partial<EntityBase> = {}): InsertEntity => {
+export const insertBlock = (
+  doc: CadDocument, name: string, at: Vec2, scale = 1, rotation = 0, props: Partial<EntityBase> = {}, attribs?: Record<string, string>,
+): InsertEntity => {
   const def = doc.getBlock(name);
   if (!def) throw new Error(`Block "${name}" not found`);
   const c = Math.cos(rotation), s = Math.sin(rotation), k = Math.abs(scale), sx = scale;
+  const values = attribDefaults(def, attribs);
   return doc.addEntity({
     type: 'INSERT', block: def.name, position: { x: at.x, y: at.y },
-    xAxis: { x: c * sx, y: s * sx }, yAxis: { x: -s * k, y: c * k }, entities: def.entities,
+    xAxis: { x: c * sx, y: s * sx }, yAxis: { x: -s * k, y: c * k }, entities: def.entities, ...(values && { attribs: values }),
   } as Omit<InsertEntity, keyof EntityBase>, props) as InsertEntity;
 };
+
+/** INSERT's "Enter attribute values" prompts (ATTREQ=1). Preset and constant attributes take their defaults. */
+export function* askAttributes(ctx: CommandContext, def: { entities: CadEntity[] }): Gen<Record<string, string> | null> {
+  const out: Record<string, string> = {};
+  const ask = attDefs(def).filter((t) => !t.attdef.constant && !t.attdef.preset);
+  if (!ask.length || ctx.doc.sysvars.ATTREQ === 0) return out;
+  ctx.print('Enter attribute values');
+  for (const t of ask) {
+    const d = t.attdef;
+    const r = yield { type: 'string', message: d.prompt || d.tag, allowNone: true, ...(d.default ? { defaultValue: d.default } : {}) };
+    if (r.kind === 'string') out[d.tag] = r.value;
+    else if (r.kind === 'none') out[d.tag] = d.default;
+    else return null;
+  }
+  return out;
+}
 
 /** Block from drawing contents (XREF attach / insert a file): base point at the origin. */
 export const blockFromEntities = (name: string, entities: CadEntity[], description = ''): BlockDef => ({
@@ -143,7 +173,9 @@ const INSERT: CommandDefinition = {
       if (a.kind === 'number') rot = a.value;
       else if (a.kind !== 'none' && a.kind !== 'string') return;
     }
-    insertBlock(ctx.doc, def.name, at, scale, rot);
+    const values = yield* askAttributes(ctx, def);
+    if (!values) return;
+    insertBlock(ctx.doc, def.name, at, scale, rot, {}, values);
     ctx.print(`Inserted "${def.name}" at scale ${formatNumber(scale, 4)}, rotation ${formatNumber(rad2deg(rot), 0)}°.`);
   },
 };
@@ -179,6 +211,7 @@ const BEDIT: CommandDefinition = {
     }
     const def = ctx.doc.getBlock(name);
     if (!def) { ctx.print(`Block "${name}" not found.`); return; }
+    if (def.xref) { ctx.print(`"${def.name}" is an external reference to ${def.xref}. Edit that drawing and use XREF Reload, or XREF Bind to make it a normal block.`); return; }
     const affine = ref ? insertAffine(ref) : translate(0, 0);
     const before = new Set(ctx.doc.entities.keys());
     const copies = new Set<Handle>();
@@ -223,3 +256,53 @@ const BCLOSE: CommandDefinition = {
 };
 
 export const BLOCK_COMMANDS: CommandDefinition[] = [BLOCK, INSERT, BEDIT, BCLOSE];
+
+/**
+ * XREF: external references — drawings attached from files (XATTACH / XREF
+ * Attach, which the app handles). Options: ? lists them, Reload re-reads a
+ * file (every reference updates), Detach removes it and its references,
+ * Bind turns it into an ordinary block.
+ */
+const XREF: CommandDefinition = {
+  name: 'XREF',
+  *run(ctx) {
+    const xrefs = () => [...ctx.doc.blocks.values()].filter((b) => b.xref);
+    const k = yield { type: 'keyword', message: 'Enter an option', keywords: ['?', 'Attach', 'Reload', 'Detach', 'Bind'], defaultValue: xrefs().length ? '?' : 'Attach' };
+    if (k.kind !== 'keyword') return;
+    if (k.value === 'Attach') {
+      if (ctx.host.attachFile) ctx.host.attachFile(); else ctx.print('Attaching files needs the app (XATTACH).');
+      return;
+    }
+    if (k.value === '?') {
+      const list = xrefs();
+      const uses = (n: string) => [...ctx.doc.entities.values()].filter((e) => e.type === 'INSERT' && e.block.toUpperCase() === n.toUpperCase()).length;
+      ctx.print(list.length ? list.map((b) => `  "${b.name}"  ${b.xref}  (${uses(b.name)} reference${uses(b.name) === 1 ? '' : 's'})`).join('\n') : 'No external references. Use XATTACH to attach a drawing.');
+      return;
+    }
+    const list = xrefs();
+    if (!list.length) { ctx.print('No external references.'); return; }
+    const r = yield { type: 'string', message: 'Enter xref name', ...(list.length === 1 && { defaultValue: list[0]!.name }) };
+    if (r.kind !== 'string') return;
+    const def = list.find((b) => b.name.toUpperCase() === r.value.trim().toUpperCase());
+    if (!def) { ctx.print(`"${r.value.trim()}" is not an external reference.`); return; }
+    if (k.value === 'Reload') {
+      if (ctx.host.attachFile) { ctx.print(`Pick ${def.xref} (or its newer copy) to reload "${def.name}".`); ctx.host.attachFile(def.name); }
+      else ctx.print('Reloading needs the app.');
+      return;
+    }
+    if (k.value === 'Bind') {
+      const { xref: _x, ...plain } = def;
+      ctx.doc.setBlock({ ...plain, description: plain.description || `Bound from ${def.xref}` });
+      ctx.print(`"${def.name}" is now an ordinary block.`);
+      return;
+    }
+    const refs = [...ctx.doc.entities.values()].filter((e) => e.type === 'INSERT' && e.block.toUpperCase() === def.name.toUpperCase());
+    ctx.doc.batch(() => {
+      for (const e of refs) ctx.doc.deleteEntity(e.handle);
+      ctx.doc.deleteBlock(def.name);
+    });
+    ctx.print(`"${def.name}" detached (${refs.length} reference${refs.length === 1 ? '' : 's'} removed).`);
+  },
+};
+
+export const XREF_COMMANDS: CommandDefinition[] = [XREF];

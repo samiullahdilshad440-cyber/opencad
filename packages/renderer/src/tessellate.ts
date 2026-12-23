@@ -1,5 +1,5 @@
 import {
-  ellipsePoint, hatchRings, hatchSegments, insertChildren, solidMesh, transformMesh, type CadEntity, type HatchEntity, type Layer, type SolidEntity, type SolidMesh,
+  ellipsePoint, hatchRings, hatchSegments, insertChildren, mtextLines, solidMesh, transformMesh, type CadEntity, type HatchEntity, type Layer, type SolidEntity, type SolidMesh,
 } from '@opencad/cad-core';
 import { colorRgb, effectiveColor, effectiveLineweight, effectiveTransparency, isAci7, lineweightPx } from './colors';
 import { linetypeIndex } from './linetypes';
@@ -222,6 +222,7 @@ export const tessellateEntity = (e: CadEntity, b: SegmentBuilder, ctx: TessConte
       return;
     }
     case 'TEXT': {
+      if (e.mtext) { for (const l of mtextLines(e)) tessellateEntity(l, b, ctx); return; }
       // Far zoomed out, text collapses to its baseline (AutoCAD-style LOD).
       if (e.height / lod >= 2) return;
       const w = e.value.length * e.height * 0.6;

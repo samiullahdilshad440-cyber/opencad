@@ -21,6 +21,8 @@ interface PromptBase {
   allowNone?: boolean;
   /** Point prompts: text that isn't a point or keyword comes back as {kind:'string'} (ZOOM's "2x"). */
   acceptText?: boolean;
+  /** String prompts: multiline text (MTEXT). Apps may show a text editor; "\\P" typed at the command line starts a new paragraph. */
+  multiline?: boolean;
 }
 
 export type PromptRequest =
@@ -87,6 +89,12 @@ export interface CommandHost {
   viewState?(): { visualStyle: VisualStyleName; perspective: boolean };
   /** Open a palette / dialog (LAYER → Layer Properties Manager, PROPERTIES…). */
   openPanel?(name: string): void;
+  /** Open the Edit Attributes dialog for a block reference (ATTEDIT); without it, values are asked at the command line. */
+  editAttributes?(handle: Handle): void;
+  /** Open the multiline text editor on an MTEXT object (TEXTEDIT / double-click). */
+  editText?(handle: Handle): void;
+  /** XREF Attach / Reload: let the user pick a drawing file and attach it (as `reload` when given). */
+  attachFile?(reload?: string): void;
 }
 
 export interface CommandDefinition {

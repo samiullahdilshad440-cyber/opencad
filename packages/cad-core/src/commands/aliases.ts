@@ -5,9 +5,10 @@
  */
 export const DEFAULT_ALIASES: Readonly<Record<string, string>> = {
   // Draw
-  MV: 'MVIEW', MS: 'MSPACE', PS: 'PSPACE', LO: 'LAYOUT', DRE: 'DIMREASSOCIATE', DDA: 'DIMDISASSOCIATE',
+  MV: 'MVIEW', MS: 'MSPACE', PS: 'PSPACE', LO: 'LAYOUT', DRE: 'DIMREASSOCIATE', DDA: 'DIMDISASSOCIATE', ATT: 'ATTDEF', ATE: 'ATTEDIT',
   L: 'LINE', XL: 'XLINE', PL: 'PLINE', '3P': '3DPOLY', POL: 'POLYGON', REC: 'RECTANG',
   A: 'ARC', C: 'CIRCLE', EL: 'ELLIPSE', SPL: 'SPLINE', PO: 'POINT', DO: 'DONUT',
+  GCON: 'GEOMCONSTRAINT', DCON: 'DIMCONSTRAINT', DELCON: 'DELCONSTRAINT', PAR: 'PARAMETERS', CBAR: 'CONSTRAINTBAR',
   H: 'HATCH', GD: 'GRADIENT', REG: 'REGION', BO: 'BOUNDARY', T: 'MTEXT', MT: 'MTEXT', DT: 'TEXT',
   B: 'BLOCK', I: 'INSERT', BE: 'BEDIT', XR: 'XREF', DIV: 'DIVIDE', ME: 'MEASURE',
   // Annotate
@@ -60,6 +61,39 @@ export class AliasRegistry {
   }
 
   removeAlias(alias: string): void { this.aliases.delete(alias.toUpperCase()); }
+
+  /** User changes made with ALIASEDIT: alias → command, or '' for a removed alias. Apps persist these. */
+  private user = new Map<string, string>();
+  /** Called after ALIASEDIT changes an alias (apps save `userAliases()`). */
+  onUserChange: (() => void) | null = null;
+
+  /** Add, change (command) or remove (null) an alias as a user customisation. */
+  customize(alias: string, command: string | null): void {
+    const a = alias.toUpperCase();
+    if (command) this.setAlias(a, command); else this.removeAlias(a);
+    this.user.set(a, command ? command.toUpperCase() : '');
+    this.onUserChange?.();
+  }
+
+  userAliases(): Record<string, string> { return Object.fromEntries(this.user); }
+
+  /** Undo every user customisation; returns how many there were. */
+  resetUserAliases(): number {
+    const n = this.user.size;
+    for (const a of this.user.keys()) { const d = DEFAULT_ALIASES[a]; if (d) this.setAlias(a, d); else this.removeAlias(a); }
+    this.user.clear();
+    this.onUserChange?.();
+    return n;
+  }
+
+  /** Re-apply saved customisations (on start-up). */
+  applyUserAliases(map: Record<string, string>): void {
+    for (const [a, c] of Object.entries(map)) {
+      if (typeof c !== 'string' || !/^[A-Z0-9_.-]{1,32}$/i.test(a)) continue;
+      if (c) this.setAlias(a, c); else this.removeAlias(a);
+      this.user.set(a.toUpperCase(), c.toUpperCase());
+    }
+  }
 
   /** All aliases, sorted (ALIASEDIT List). */
   list(): [string, string][] { return [...this.aliases.entries()].sort((a, b) => a[0].localeCompare(b[0])); }

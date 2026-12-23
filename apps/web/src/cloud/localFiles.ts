@@ -16,7 +16,7 @@ const download = (data: BlobPart, type: string, name: string) => {
 
 const baseName = () => useUi.getState().fileName.replace(/\.(ocad|dxf)$/i, '') || 'drawing';
 
-export const exportLocal = (format: 'dxf' | 'svg' | 'pdf', opts: { paper?: PaperSize; monochrome?: boolean; layout?: string } = {}) => {
+export const exportLocal = (format: 'dxf' | 'svg' | 'pdf', opts: { paper?: PaperSize; monochrome?: boolean; layout?: string; plotStyle?: string } = {}) => {
   const { doc, engine } = useUi.getState();
   const snap = doc.toJSON();
   const name = `${baseName()}.${format}`;
@@ -24,9 +24,9 @@ export const exportLocal = (format: 'dxf' | 'svg' | 'pdf', opts: { paper?: Paper
     const r = writeDxf(snap);
     download(r.text, 'application/dxf', name);
     for (const w of r.warnings) engine.print(`DXFOUT: ${w}`);
-  } else if (format === 'svg') download(writeSvg(snap, { title: baseName(), ...(opts.layout && { layout: opts.layout }) }), 'image/svg+xml', name);
+  } else if (format === 'svg') download(writeSvg(snap, { title: baseName(), ...(opts.plotStyle && { plotStyle: opts.plotStyle }), ...(opts.layout && { layout: opts.layout }) }), 'image/svg+xml', name);
   else {
-    const pdf = writePdf(snap, { title: baseName(), paper: opts.paper ?? 'A3', monochrome: opts.monochrome ?? true, ...(opts.layout && { layout: opts.layout }) });
+    const pdf = writePdf(snap, { title: baseName(), paper: opts.paper ?? 'A3', monochrome: opts.monochrome ?? true, ...(opts.plotStyle && { plotStyle: opts.plotStyle }), ...(opts.layout && { layout: opts.layout }) });
     // The writer emits pure ASCII, so a byte-per-char copy is exact.
     download(Uint8Array.from(pdf, (c: string) => c.charCodeAt(0)), 'application/pdf', name);
   }
@@ -59,11 +59,12 @@ export const pickFile = (accept: string): Promise<File | null> =>
   });
 
 /**
- * XREF / XATTACH: bring another drawing (.ocad or .dxf) in as a block named
- * after the file, then place it with INSERT. The browser can't watch the
- * file for changes, so the reference is bound: re-attach to refresh it.
+ * XREF / XATTACH: bring another drawing (.ocad or .dxf) in as an external
+ * reference named after the file, then place it with INSERT. The browser
+ * can't watch the file, so XREF Reload asks for it again; `reload` names the
+ * xref to replace (every reference to it updates, nothing new is placed).
  */
-export const attachDrawing = async (file: File) => {
+export const attachDrawing = async (file: File, reload?: string) => {
   const { engine, doc } = useUi.getState();
   if (file.size > MAX_LOCAL_DXF) { engine.print('XREF: file is larger than 100 MB.'); return; }
   let snap: DocumentSnapshot;
@@ -78,14 +79,19 @@ export const attachDrawing = async (file: File) => {
     engine.print(`XREF: could not read ${file.name} (${e instanceof Error ? e.message : String(e)}).`);
     return;
   }
-  const name = file.name.replace(/\.(ocad|dxf|json)$/i, '').replace(/[<>/\\":;?*|,=`]/g, '_').slice(0, 255) || 'XREF';
-  doc.batch(() => {
-    // Blocks the attached drawing uses come along (existing names are kept as they are).
-    for (const b of snap.blocks ?? []) if (!doc.getBlock(b.name)) doc.setBlock(b);
-    for (const l of snap.layers) if (!doc.layers.has(l.name)) doc.addLayer(l.name, l);
-    defineBlock(doc, blockFromEntities(name, snap.entities, `Attached from ${file.name}`));
-  });
-  engine.print(`XREF: attached "${file.name}" as block "${name}" (${snap.entities.length} objects). Specify where to place it.`);
+  const name = reload ?? (file.name.replace(/\.(ocad|dxf|json)$/i, '').replace(/[<>/\\":;?*|,=`]/g, '_').slice(0, 255) || 'XREF');
+  if (!reload && doc.getBlock(name) && !doc.getBlock(name)!.xref) { engine.print(`XREF: a block named "${name}" already exists; rename the file or the block first.`); return; }
+  doc.undo.begin(reload ? 'XREF Reload' : 'XATTACH');
+  try {
+    doc.batch(() => {
+      // Blocks the attached drawing uses come along (existing names are kept as they are).
+      for (const b of snap.blocks ?? []) if (!doc.getBlock(b.name)) doc.setBlock(b);
+      for (const l of snap.layers) if (!doc.layers.has(l.name)) doc.addLayer(l.name, l);
+      defineBlock(doc, { ...blockFromEntities(name, snap.entities, `External reference: ${file.name}`), xref: file.name });
+    });
+  } finally { doc.undo.end(); }
+  if (reload) { engine.print(`XREF: "${name}" reloaded from ${file.name} (${snap.entities.length} objects).`); return; }
+  engine.print(`XREF: attached "${file.name}" as "${name}" (${snap.entities.length} objects). Specify where to place it.`);
   runCommand('-INSERT');
   engine.submitText(name);
 };

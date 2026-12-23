@@ -63,10 +63,25 @@ describe('leaders and MTEXT', () => {
 
   it('MTEXT wraps words to the frame width', () => {
     const { doc, type } = session();
-    type('MTEXT', '0,100', 'H', '2', '30,80', 'one two three four five six seven', '');
-    const t = texts(doc);
-    expect(t.length).toBeGreaterThan(1);
-    expect(t.join(' ')).toBe('one two three four five six seven');
+    type('MTEXT', '0,100', 'H', '2', '30,80', 'one two three four five six seven');
+    const objs = [...doc.entities.values()];
+    expect(objs).toHaveLength(1);
+    expect(objs[0]).toMatchObject({ type: 'TEXT', value: 'one two three four five six seven', mtext: { width: 30 } });
+    const lines = texts(doc);
+    expect(lines.length).toBeGreaterThan(1);
+    expect(lines.join(' ')).toBe('one two three four five six seven');
+    const ys = (all(doc) as TextEntity[]).map((l) => l.position.y);
+    expect(ys[1]).toBeLessThan(ys[0]!);
+  });
+
+  it('MTEXT is one object with paragraphs; \\P starts a new one; TEXTEDIT edits it', () => {
+    const { doc, engine, type } = session();
+    type('MTEXT', '0,0', 'W', '0', 'First line\\PSecond line');
+    const m = [...doc.entities.values()][0]!;
+    expect(m).toMatchObject({ value: 'First line\nSecond line', mtext: { width: 0 } });
+    expect(texts(doc)).toEqual(['First line', 'Second line']);
+    type('TEXTEDIT'); engine.submitEntity(m.handle, { x: 0, y: 0 }); type('A\\PB\\PC', '');
+    expect(texts(doc)).toEqual(['A', 'B', 'C']);
   });
 });
 

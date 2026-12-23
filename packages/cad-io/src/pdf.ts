@@ -65,12 +65,13 @@ export const writePdf = (snap: DocumentSnapshot, opts: PdfOptions = {}): string 
 
   // Viewport clipping: q … re W n … Q (restoring the state resets the cached stroke style too).
   let clipKey = '';
-  const setClip = (c: { minX: number; minY: number; maxX: number; maxY: number } | undefined) => {
-    const k = c ? `${c.minX},${c.minY},${c.maxX},${c.maxY}` : '';
+  const setClip = (c: { minX: number; minY: number; maxX: number; maxY: number; poly?: { x: number; y: number }[] } | undefined) => {
+    const k = c ? `${c.minX},${c.minY},${c.maxX},${c.maxY},${c.poly?.map((p) => `${p.x},${p.y}`).join(';') ?? ''}` : '';
     if (k === clipKey) return;
     if (clipKey) { c0.push('Q'); lastStroke = lastWidth = lastDash = ''; }
     clipKey = k;
-    if (c) c0.push(`q ${X(c.minX)} ${Y(c.minY)} ${f((c.maxX - c.minX) * s)} ${f((c.maxY - c.minY) * s)} re W n`);
+    if (c?.poly) c0.push(`q ${c.poly.map((p, i) => `${X(p.x)} ${Y(p.y)} ${i ? 'l' : 'm'}`).join(' ')} h W n`);
+    else if (c) c0.push(`q ${X(c.minX)} ${Y(c.minY)} ${f((c.maxX - c.minX) * s)} ${f((c.maxY - c.minY) * s)} re W n`);
   };
   const c0 = c;
   for (const it of plot.items) {

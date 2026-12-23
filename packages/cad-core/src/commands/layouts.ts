@@ -1,11 +1,12 @@
 import { transformEntity } from '../entities/geometry';
-import type { CadEntity, Handle } from '../entities/types';
+import type { CadEntity, Handle, PolylineVertex } from '../entities/types';
 import {
   activeViewport, addViewport, currentTab, enterViewport, exitViewport, fitModelInto, getLayout, inModelSpaceViewport, inPaperTab,
-  isViewport, layoutEntities, layoutList, layoutViewports, nextLayoutName, PAPER_SIZES, parseScale, printableArea, saveLayouts,
-  scaleLabel, switchLayout, validLayoutName, viewportAffine, vportBox, type LayoutDef, type PaperSize, type ViewportEntity,
+  isViewport, layoutEntities, paperToModel, vportOutline, pageSetups, PLOT_STYLES, savePageSetups, layoutList, layoutViewports, nextLayoutName, PAPER_SIZES, parseScale, printableArea, saveLayouts,
+  scaleLabel, switchLayout, validLayoutName, viewportAffine, vportBox, type LayoutDef, type NamedPageSetup, type PaperSize, type ViewportEntity,
 } from '../layout/layouts';
 import type { BBox } from '../math/bbox';
+import type { Vec2 } from '../math/vec';
 import { isPoint, selectObjects } from './builtins';
 import type { CommandContext, CommandDefinition, PromptRequest, PromptResult } from './types';
 
@@ -185,7 +186,7 @@ const MVIEW: CommandDefinition = {
     const layout = needPaper(ctx);
     if (!layout) return;
     const r = yield {
-      type: 'point', message: 'Specify corner of viewport or', keywords: ['ON', 'OFF', 'Fit', 'Lock', 'Object', '2', '3', '4'],
+      type: 'point', message: 'Specify corner of viewport or', keywords: ['ON', 'OFF', 'Fit', 'Lock', 'Object', 'Polygonal', '2', '3', '4'],
       defaultValue: 'Fit', allowNone: true,
     };
     if (isPoint(r)) {
@@ -197,6 +198,13 @@ const MVIEW: CommandDefinition = {
     const k = r.kind === 'keyword' ? r.value : r.kind === 'none' ? 'Fit' : null;
     switch (k) {
       case 'Fit': addViewport(ctx.doc, layout.name, printableArea(layout.paper)); return;
+      case 'Polygonal': {
+        const pts = yield* pickPolygon(ctx);
+        if (!pts) return;
+        const vp = addViewport(ctx.doc, layout.name, bboxOfPoints(pts));
+        ctx.doc.modifyEntity(vp.handle, (e) => (e.type === 'LWPOLYLINE' ? { ...e, vertices: pts.map((p) => ({ x: p.x, y: p.y, bulge: 0 })) } : e));
+        return;
+      }
       case '2': case '3': case '4': {
         const n = yield* splitViewports(ctx, layout, Number(k));
         if (n) ctx.print(`${plural(n, 'viewport')} created.`);
@@ -223,7 +231,6 @@ const MVIEW: CommandDefinition = {
         if (e.type !== 'LWPOLYLINE' || !e.closed || e.vport) { ctx.print('Requires a closed polyline that is not already a viewport.'); return; }
         const b = vportBox(e);
         ctx.doc.modifyEntity(e.handle, (x) => (x.type === 'LWPOLYLINE' ? { ...x, vport: fitModelInto(ctx.doc, b) } : x));
-        if (e.vertices.length !== 4 || e.vertices.some((v) => v.bulge)) ctx.print('The viewport shows the model inside its bounding rectangle.');
         return;
       }
     }
@@ -342,24 +349,186 @@ const CHSPACE: CommandDefinition = {
 
 const paperKey = (s: string) => s.toUpperCase().replace(/[\s_-]+/g, '').replace(/^ISO/, '');
 
+/**
+ * PAGESETUP on a layout: paper size and orientation, plot style table, and
+ * named page setups (Save / Restore / Delete / ?) shared by every layout.
+ * In the Model tab it opens the Plot dialog.
+ */
 const PAGESETUP: CommandDefinition = {
   name: 'PAGESETUP',
   *run(ctx) {
     if (!inPaperTab(ctx.doc)) { ctx.host.openPanel?.('plot'); return; }
     const name = currentTab(ctx.doc);
     const def = getLayout(ctx.doc, name)!;
+    const update = (patch: Partial<LayoutDef>) => saveLayouts(ctx.doc, layoutList(ctx.doc).map((l) => (l.name === name ? { ...l, ...patch } : l)));
     const sizes = PAPER_SIZES.map((p) => p.name.replace('ISO ', '').replace(' ', '-')).join('/');
-    const r = yield { type: 'string', message: `Enter paper size [${sizes}]`, defaultValue: def.paper.name.replace('ISO ', '') };
+    ctx.print(`${name}: ${def.paper.name} ${def.paper.h > def.paper.w ? 'portrait' : 'landscape'}, plot style ${def.plotStyle ?? 'monochrome.ctb'}.`);
+    const r = yield { type: 'string', message: `Enter paper size [${sizes}] or [STyle/SAve/Restore/Delete/?]`, defaultValue: def.paper.name.replace('ISO ', '') };
     if (r.kind !== 'string') return;
-    const found = PAPER_SIZES.find((p) => paperKey(p.name) === paperKey(r.value || def.paper.name));
-    if (!found) { ctx.print(`Unknown paper size "${r.value}".`); return; }
+    const v = r.value.trim(), V = v.toUpperCase();
+    const setups = pageSetups(ctx.doc);
+    if (V === '?') {
+      ctx.print(setups.length ? setups.map((p) => `  "${p.name}"  ${p.paper.name} ${p.paper.h > p.paper.w ? 'portrait' : 'landscape'}, ${p.plotStyle}`).join('\n') : 'No named page setups. Use SAve to keep this layout\'s setup under a name.');
+      return;
+    }
+    if (V === 'ST' || V === 'STYLE') {
+      const k = yield { type: 'keyword', message: 'Enter plot style table', keywords: PLOT_STYLES.map((p, i) => ({ display: ['ACad', 'Monochrome', 'Grayscale', 'Screening'][i]!, value: p })), defaultValue: def.plotStyle ?? 'monochrome.ctb' };
+      if (k.kind !== 'keyword') return;
+      update({ plotStyle: k.value });
+      ctx.print(`${name} plots with ${k.value}.`);
+      return;
+    }
+    if (V === 'SA' || V === 'SAVE' || V === 'R' || V === 'RESTORE' || V === 'D' || V === 'DELETE') {
+      const n = yield { type: 'string', message: 'Enter page setup name' };
+      if (n.kind !== 'string' || !n.value.trim()) return;
+      const nm = n.value.trim(), found = setups.find((p) => p.name.toUpperCase() === nm.toUpperCase());
+      if (V.startsWith('SA')) {
+        const entry: NamedPageSetup = { name: found?.name ?? nm, paper: def.paper, plotStyle: def.plotStyle ?? 'monochrome.ctb' };
+        savePageSetups(ctx.doc, found ? setups.map((p) => (p === found ? entry : p)) : [...setups, entry]);
+        ctx.print(`Page setup "${entry.name}" ${found ? 'updated' : 'saved'}.`);
+      } else if (!found) ctx.print(`Page setup "${nm}" not found.`);
+      else if (V.startsWith('R')) { update({ paper: found.paper, plotStyle: found.plotStyle }); ctx.print(`${name} now uses page setup "${found.name}" (${found.paper.name}, ${found.plotStyle}).`); }
+      else { savePageSetups(ctx.doc, setups.filter((p) => p !== found)); ctx.print(`Page setup "${found.name}" deleted.`); }
+      return;
+    }
+    const found = PAPER_SIZES.find((p) => paperKey(p.name) === paperKey(v || def.paper.name));
+    if (!found) { ctx.print(`Unknown paper size "${v}".`); return; }
     const portraitNow = def.paper.h > def.paper.w;
     const o = yield { type: 'keyword', message: 'Enter drawing orientation', keywords: ['Landscape', 'Portrait'], defaultValue: portraitNow ? 'Portrait' : 'Landscape' };
     if (o.kind !== 'keyword') return;
     const paper: PaperSize = o.value === 'Portrait' ? { name: found.name, w: found.h, h: found.w } : { ...found };
-    saveLayouts(ctx.doc, layoutList(ctx.doc).map((l) => (l.name === name ? { ...l, paper } : l)));
+    update({ paper });
     ctx.print(`${name}: ${paper.name} ${o.value.toLowerCase()} (${paper.w} × ${paper.h} mm). Move or stretch the border and viewports to suit the new sheet.`);
   },
 };
 
-export const LAYOUT_COMMANDS: CommandDefinition[] = [LAYOUT, MVIEW, VPORTS, MSPACE, PSPACE, MODEL, VPSCALE, CHSPACE, PAGESETUP];
+const bboxOfPoints = (pts: Vec2[]): BBox => ({
+  minX: Math.min(...pts.map((p) => p.x)), minY: Math.min(...pts.map((p) => p.y)),
+  maxX: Math.max(...pts.map((p) => p.x)), maxY: Math.max(...pts.map((p) => p.y)),
+});
+
+/** Points of a clip polygon: first point, next points [Undo], Enter or Close to finish (≥ 3 points). */
+function* pickPolygon(ctx: CommandContext): Gen<Vec2[] | null> {
+  const first = yield { type: 'point', message: 'Specify start point' };
+  if (!isPoint(first)) return null;
+  const pts: Vec2[] = [first.point];
+  for (;;) {
+    const r: PromptResult = yield { type: 'point', message: pts.length >= 3 ? 'Specify next point or [Undo/Close]' : 'Specify next point or [Undo]', keywords: pts.length >= 3 ? ['Undo', 'Close'] : ['Undo'], base: pts.at(-1)!, allowNone: true };
+    if (isPoint(r)) { pts.push(r.point); continue; }
+    if (r.kind === 'keyword' && r.value === 'Undo') { if (pts.length > 1) pts.pop(); continue; }
+    if ((r.kind === 'none' || (r.kind === 'keyword' && r.value === 'Close')) && pts.length >= 3) return pts;
+    if (r.kind === 'none') { ctx.print('A clip boundary needs at least 3 points.'); return null; }
+    return null;
+  }
+}
+
+/** Give a viewport a new outline (paper units) while the model stays exactly where it is on the sheet. */
+const reshapeViewport = (ctx: CommandContext, vp: ViewportEntity, vertices: PolylineVertex[]): void => {
+  const b = bboxOfPoints(vertices);
+  const center = paperToModel(vp, { x: (b.minX + b.maxX) / 2, y: (b.minY + b.maxY) / 2 });
+  ctx.doc.modifyEntity(vp.handle, (e) => (isViewport(e) ? { ...e, vertices, vport: { ...e.vport, center } } : e));
+};
+
+/**
+ * VPCLIP: clip a viewport to a polygon you pick or to a closed polyline
+ * (the polyline becomes the viewport's edge), or Delete to go back to the
+ * rectangle around the clip.
+ */
+const VPCLIP: CommandDefinition = {
+  name: 'VPCLIP',
+  *run(ctx) {
+    const layout = needPaper(ctx);
+    if (!layout) return;
+    const p = yield { type: 'entity', message: 'Select viewport to clip' };
+    if (p.kind !== 'entity') return;
+    const vp = ctx.doc.get(p.handle);
+    if (!vp || !isViewport(vp)) { ctx.print('That object is not a viewport.'); return; }
+    const k = yield { type: 'entity', message: 'Select clipping object or', keywords: ['Polygonal', 'Delete'], defaultValue: 'Polygonal', allowNone: true };
+    if (k.kind === 'keyword' && k.value === 'Delete') {
+      if (!vportOutline(vp)) { ctx.print('The viewport is not clipped.'); return; }
+      const b = vportBox(vp);
+      reshapeViewport(ctx, vp, [{ x: b.minX, y: b.minY, bulge: 0 }, { x: b.maxX, y: b.minY, bulge: 0 }, { x: b.maxX, y: b.maxY, bulge: 0 }, { x: b.minX, y: b.maxY, bulge: 0 }]);
+      ctx.print('Viewport clipping removed.');
+      return;
+    }
+    if (k.kind === 'entity') {
+      const o = ctx.doc.require(k.handle);
+      if (o.type !== 'LWPOLYLINE' || !o.closed || o.vport || o.vertices.length < 3) { ctx.print('Select a closed polyline (or use Polygonal).'); return; }
+      ctx.doc.batch(() => {
+        reshapeViewport(ctx, vp, o.vertices.map((v) => ({ x: v.x, y: v.y, bulge: v.bulge })));
+        ctx.doc.deleteEntity(o.handle);
+      });
+      ctx.print('Viewport clipped to the polyline.');
+      return;
+    }
+    if (k.kind !== 'none' && !(k.kind === 'keyword' && k.value === 'Polygonal')) return;
+    const pts = yield* pickPolygon(ctx);
+    if (!pts) return;
+    reshapeViewport(ctx, vp, pts.map((q) => ({ x: q.x, y: q.y, bulge: 0 })));
+    ctx.print('Viewport clipped.');
+  },
+};
+
+const layerMatcher = (spec: string) => {
+  const parts = spec.split(',').map((x) => x.trim()).filter(Boolean)
+    .map((x) => new RegExp(`^${x.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.')}$`, 'i'));
+  return (name: string) => parts.some((re) => re.test(name));
+};
+
+/**
+ * VPLAYER: freeze or thaw layers in chosen viewports only, so one sheet can
+ * show the same model with different layers (e.g. furniture in one view,
+ * structure in another). Options: ?/Freeze/Thaw/Reset.
+ */
+const VPLAYER: CommandDefinition = {
+  name: 'VPLAYER',
+  *run(ctx) {
+    const layout = needPaper(ctx);
+    if (!layout) return;
+    for (;;) {
+      const o = yield { type: 'keyword', message: 'Enter an option', keywords: ['?', 'Freeze', 'Thaw', 'Reset'], allowNone: true };
+      if (o.kind !== 'keyword') return;
+      if (o.value === '?') {
+        const act = activeViewport(ctx.doc);
+        let vp: ViewportEntity | null = act;
+        if (!vp) {
+          const s = yield { type: 'entity', message: 'Select a viewport' };
+          if (s.kind !== 'entity') return;
+          const e = ctx.doc.get(s.handle);
+          vp = e && isViewport(e) ? e : null;
+        }
+        if (!vp) { ctx.print('That object is not a viewport.'); continue; }
+        ctx.print(vp.vport.frozen?.length ? `Layers frozen in this viewport: ${vp.vport.frozen.join(', ')}` : 'No layers are frozen in this viewport.');
+        continue;
+      }
+      const verb = o.value === 'Freeze' ? 'freeze' : o.value === 'Thaw' ? 'thaw' : 'reset';
+      const n = yield { type: 'string', message: `Enter layer name(s) to ${verb} (comma-separated, wildcards * ? allowed)` };
+      if (n.kind !== 'string' || !n.value.trim()) continue;
+      const match = layerMatcher(n.value);
+      const names = [...ctx.doc.layers.keys()].filter(match);
+      if (!names.length) { ctx.print(`No layer matches "${n.value}".`); continue; }
+      const act = activeViewport(ctx.doc);
+      const w = yield { type: 'keyword', message: 'Enter an option', keywords: ['All', 'Select', 'Current', 'eXcept current'], defaultValue: act ? 'Current' : 'Select' };
+      if (w.kind !== 'keyword') return;
+      const all = layoutViewports(ctx.doc, layout.name);
+      let vps: ViewportEntity[];
+      if (w.value === 'All') vps = all;
+      else if (w.value === 'Current') { if (!act) { ctx.print('No viewport is current; double-click inside one, or use Select.'); continue; } vps = [act]; }
+      else if (w.value === 'eXcept current') vps = all.filter((v) => v.handle !== act?.handle);
+      else vps = yield* pickViewports(ctx);
+      if (!vps.length) continue;
+      ctx.doc.batch(() => {
+        for (const v of vps) ctx.doc.modifyEntity(v.handle, (e) => {
+          if (!isViewport(e)) return e;
+          const cur = new Set(e.vport.frozen ?? []);
+          for (const l of names) { if (verb === 'freeze') cur.add(l); else cur.delete(l); }
+          const { frozen: _f, ...rest } = e.vport;
+          return { ...e, vport: cur.size ? { ...rest, frozen: [...cur] } : rest };
+        });
+      });
+      ctx.print(`${names.join(', ')} ${verb === 'freeze' ? 'frozen' : 'thawed'} in ${plural(vps.length, 'viewport')}.`);
+    }
+  },
+};
+
+export const LAYOUT_COMMANDS: CommandDefinition[] = [LAYOUT, MVIEW, VPORTS, MSPACE, PSPACE, MODEL, VPSCALE, CHSPACE, PAGESETUP, VPCLIP, VPLAYER];

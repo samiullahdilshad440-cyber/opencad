@@ -1,7 +1,7 @@
 import {
-  angleOf, applyOrtho, applyPolar, bboxAround, containsBBox, dist, entityBBox, entityDistance, formatLength, formatNumber,
-  activeViewport, currentTab, enterViewport, exitViewport, getLayout, isViewport, layoutViewports, vportBox,
-  intersect, intersectsBBox, isDimension, normAngle, polar, rad2deg, resolveOsnap, segment, snapToGrid, toPrims,
+  angleOf, applyOrtho, constraintList, applyPolar, bboxAround, containsBBox, dist, entityBBox, entityDistance, formatLength, formatNumber,
+  activeViewport, currentTab, enterViewport, exitViewport, getLayout, isViewport, layoutViewports, vportBox, vportOutline, vpFrozen,
+  GRIP_MODES, gripPoints, gripResult, hasAttributes, intersect, intersectsBBox, isDimension, leafEntities, normAngle, polar, rad2deg, resolveOsnap, segment, snapToGrid, toPrims,
   translation, ucsFromSysvars, ucsToWorld, worldToUcs,
   type BBox, type ViewportEntity, type CadDocument, type CadEntity, type CommandEngine, type Handle, type SnapCandidate, type StandardView,
   type Ucs, type Vec2, type Vec3, type VisualStyleName,
@@ -108,6 +108,9 @@ export class ViewController {
 
   // Pointer state
   private cursorScreen: Vec2 | null = null;
+  /** GRIPEDIT: the hot grip and the objects whose grips were showing. */
+  private hotGrip: Vec2 | null = null;
+  private gripSel: Handle[] = [];
   private cursorWorld: Vec2 | null = null;
   /** Final point after snap/ortho/polar — what a click would submit. */
   private effective: Vec2 | null = null;
@@ -523,7 +526,7 @@ export class ViewController {
     if (!h || !this.cursorWorld) return false;
     const e = this.doc.get(h);
     if (!e) return false;
-    if (e.type === 'TEXT' || isDimension(e)) {
+    if (e.type === 'TEXT' || isDimension(e) || hasAttributes(e)) {
       this.windowStart = null;
       this.engine.run('TEXTEDIT');
       this.engine.submitEntity(h, this.cursorWorld);
@@ -561,6 +564,12 @@ export class ViewController {
       if (h) this.engine.submitEntity(h, w);
       else this.engine.print('No object found.');
       return;
+    }
+
+    // No command: a click on a grip of a selected object makes it hot (GRIPEDIT).
+    if (!st.command) {
+      const g = this.gripAt(s);
+      if (g) { this.hotGrip = g; this.gripSel = [...this.cb.getSelection()]; this.engine.run('GRIPEDIT'); this.engine.submitPoint(g, { fromMouse: false }); this.requestFrame(); return; }
     }
 
     // Select objects prompt, or no command (pickfirst / grips).
@@ -643,7 +652,13 @@ export class ViewController {
     this.effective = W(p);
   }
 
-  private selectable = (e: CadEntity) => this.doc.isSelectable(e);
+  private selectable = (e: CadEntity) => this.doc.isSelectable(e) && !this.vpHidden(e);
+
+  /** Inside a layout viewport, layers frozen in that viewport (VPLAYER) cannot be picked. */
+  private vpHidden(e: CadEntity): boolean {
+    const vp = activeViewport(this.doc);
+    return !!vp && (e.space ?? 'model') === 'model' && vpFrozen(vp, e.layer);
+  }
 
   /** Nearest selectable object within PICKBOX of a screen point. */
   private pick(s: Vec2): Handle | null {
@@ -653,7 +668,7 @@ export class ViewController {
     const tol = tolPx * this.view.scale;
     let best: Handle | null = null, bestD = Infinity;
     for (const e of this.doc.queryVisible(bboxAround(w, tol))) {
-      if (!this.doc.isSelectable(e)) continue;
+      if (!this.selectable(e)) continue;
       let d = entityDistance(e, w);
       // A click inside a hatch selects it only when nothing else is in the pickbox.
       if (e.type === 'HATCH' && d === 0) d = tol * 0.999;
@@ -677,7 +692,7 @@ export class ViewController {
     ];
     const out: Handle[] = [];
     for (const e of this.doc.queryVisible(box)) {
-      if (!this.doc.isSelectable(e)) continue;
+      if (!this.selectable(e)) continue;
       const eb = entityBBox(e);
       if (containsBBox(box, eb)) { out.push(e.handle); continue; }
       if (!crossing || !intersectsBBox(box, eb)) continue;
@@ -761,7 +776,9 @@ export class ViewController {
     if (clip) { ctx.beginPath(); ctx.rect(clip.x, clip.y, clip.w, clip.h); ctx.clip(); }
     this.drawCollab(ctx);
     this.drawGrips(ctx);
+    this.drawConstraintBadges(ctx);
     this.drawPreview(ctx);
+    this.drawGripPreview(ctx);
     ctx.restore();
     this.drawSelectionWindow(ctx);
     this.drawSnapMarker(ctx);
@@ -932,7 +949,12 @@ export class ViewController {
     for (const vp of layoutViewports(this.doc, tab)) {
       if (vp.vport.off || !this.doc.layerVisible(vp)) continue;
       if (act && vp.handle === act.handle) active = viewports.length;
-      viewports.push({ clip: this.rectOnScreen(pv, vportBox(vp)), view: act && vp.handle === act.handle ? this.view : this.viewportView(vp, pv) });
+      const outline = vportOutline(vp);
+      viewports.push({
+        clip: this.rectOnScreen(pv, vportBox(vp)), view: act && vp.handle === act.handle ? this.view : this.viewportView(vp, pv),
+        ...(vp.vport.frozen?.length && { frozen: vp.vport.frozen }),
+        ...(outline && { outline: outline.map((q) => { const sp = pv.worldToScreen(v3(q.x, q.y, 0)); return { x: sp.x, y: sp.y }; }) }),
+      });
     }
     return { paperView: pv, space: tab, sheet, shadow: { ...sheet, x: sheet.x + 4, y: sheet.y + 4 }, viewports, active };
   }
@@ -1001,10 +1023,30 @@ export class ViewController {
     ctx.restore();
   }
 
-  private drawGrips(ctx: CanvasRenderingContext2D): void {
+  /** The grip of a selected object under the cursor (within 6 px), if any. */
+  private gripAt(s: { x: number; y: number }): Vec2 | null {
     const selection = this.cb.getSelection();
+    if (!selection.length || selection.length > GRIPOBJLIMIT) return null;
+    let best: Vec2 | null = null, bd = 6;
+    for (const h of selection) {
+      const e = this.doc.get(h);
+      if (!e || !this.doc.isSelectable(e)) continue;
+      for (const g of gripPoints(e)) {
+        const q = this.toScreen(g);
+        if (!q.visible) continue;
+        const d = Math.max(Math.abs(q.x - s.x), Math.abs(q.y - s.y));
+        if (d <= bd) { bd = d; best = g; }
+      }
+    }
+    return best;
+  }
+
+  private drawGrips(ctx: CanvasRenderingContext2D): void {
+    const editing = this.engine.state.command === 'GRIPEDIT';
+    const selection = editing ? this.gripSel : this.cb.getSelection();
     if (selection.length === 0 || selection.length > GRIPOBJLIMIT) return;
-    ctx.fillStyle = COLORS.grip;
+    const hover = !editing && this.cursorScreen ? this.gripAt(this.cursorScreen) : null;
+    const hot = editing ? this.hotGrip : null;
     ctx.strokeStyle = '#0b1a33';
     ctx.lineWidth = 1;
     for (const h of selection) {
@@ -1013,10 +1055,81 @@ export class ViewController {
       for (const g of gripPoints(e)) {
         const s = this.toScreen(g);
         if (!s.visible) continue;
+        const isHot = hot && g.x === hot.x && g.y === hot.y, isHover = hover && g.x === hover.x && g.y === hover.y;
+        ctx.fillStyle = isHot ? '#e5484d' : isHover ? '#ff8a65' : COLORS.grip;
         ctx.fillRect(s.x - 4, s.y - 4, 8, 8);
         ctx.strokeRect(s.x - 4.5, s.y - 4.5, 9, 9);
       }
     }
+  }
+
+  /** Constraint bar: a small badge per constraint on the selected objects (H, V, ∥, ⊥, ●, ◎, =, 🔒, d1 …). */
+  private drawConstraintBadges(ctx: CanvasRenderingContext2D): void {
+    const list = constraintList(this.doc);
+    if (!list.length) return;
+    const sel = new Set(this.cb.getSelection());
+    if (!sel.size || sel.size > GRIPOBJLIMIT) return;
+    const sym: Record<string, string> = { horizontal: 'H', vertical: 'V', parallel: '∥', perpendicular: '⊥', coincident: '●', concentric: '◎', equal: '=', fix: '⚲' };
+    const perObj = new Map<string, string[]>();
+    for (const c of list) for (const r of [c.a, c.b]) {
+      if (!r || !sel.has(r.h)) continue;
+      const tag = c.name ? `${c.name}=${+((c.value ?? 0).toFixed(3))}` : sym[c.kind] ?? '?';
+      perObj.set(r.h, [...(perObj.get(r.h) ?? []), tag]);
+    }
+    ctx.save();
+    ctx.font = '11px system-ui, sans-serif';
+    ctx.textBaseline = 'middle';
+    for (const [h, tags] of perObj) {
+      const e = this.doc.get(h);
+      if (!e) continue;
+      const b = entityBBox(e), s = this.toScreen({ x: (b.minX + b.maxX) / 2, y: (b.minY + b.maxY) / 2 });
+      if (!s.visible) continue;
+      let x = s.x + 10;
+      const y = s.y + 14;
+      for (const t of tags) {
+        const w = ctx.measureText(t).width + 8;
+        ctx.fillStyle = 'rgba(30,38,50,0.92)';
+        ctx.fillRect(x, y - 8, w, 16);
+        ctx.strokeStyle = '#6b7b90';
+        ctx.strokeRect(x + 0.5, y - 7.5, w - 1, 15);
+        ctx.fillStyle = '#e8eef6';
+        ctx.fillText(t, x + 4, y);
+        x += w + 2;
+      }
+    }
+    ctx.restore();
+  }
+
+  /** While a grip is hot: the objects as they would end up, drawn as a rubber band. */
+  private drawGripPreview(ctx: CanvasRenderingContext2D): void {
+    const st = this.engine.state, p = this.effective, base = this.promptBase();
+    if (st.command !== 'GRIPEDIT' || !p || !base || !this.hotGrip || !this.wantsPoint()) return;
+    const m = /\*\* (\w+)/.exec(st.prompt?.message ?? '');
+    const mode = (GRIP_MODES as readonly string[]).includes(m?.[1] ?? '') ? (m![1] as (typeof GRIP_MODES)[number]) : 'STRETCH';
+    const ents = gripResult(this.doc, this.gripSel, mode, this.hotGrip, base, p);
+    ctx.save();
+    ctx.strokeStyle = this.ink;
+    ctx.setLineDash([5, 4]);
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    for (const e of ents.slice(0, 200)) {
+      for (const pr of leafEntities(e).flatMap(toPrims).slice(0, 2000)) {
+        if (pr.kind === 'arc') {
+          const sw = pr.full ? Math.PI * 2 : normAngle(pr.end - pr.start) || Math.PI * 2;
+          const n = Math.max(8, Math.ceil(sw / (Math.PI / 32)));
+          for (let i = 0; i <= n; i++) {
+            const q = this.toScreen(polar(pr.c, pr.start + (sw * i) / n, pr.r));
+            if (i) ctx.lineTo(q.x, q.y); else ctx.moveTo(q.x, q.y);
+          }
+        } else if (Number.isFinite(pr.t0) && Number.isFinite(pr.t1)) {
+          const a = this.toScreen({ x: pr.p.x + pr.d.x * pr.t0, y: pr.p.y + pr.d.y * pr.t0 });
+          const b = this.toScreen({ x: pr.p.x + pr.d.x * pr.t1, y: pr.p.y + pr.d.y * pr.t1 });
+          ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y);
+        }
+      }
+    }
+    ctx.stroke();
+    ctx.restore();
   }
 
   /** Rubber-band preview of what the active command will create (projected, so it works in 3D views). */
@@ -1240,21 +1353,5 @@ let titleGetter: () => string = () => 'Drawing1';
 export const setTitleGetter = (fn: () => string) => { titleGetter = fn; };
 const useTitle = () => titleGetter();
 
-/** Grip locations: endpoints, midpoints, centers, quadrants, vertices. */
-export const gripPoints = (e: CadEntity): Vec2[] => {
-  switch (e.type) {
-    case 'LINE': return [e.start, { x: (e.start.x + e.end.x) / 2, y: (e.start.y + e.end.y) / 2 }, e.end];
-    case 'CIRCLE': return [e.center, ...[0, 1, 2, 3].map((k) => polar(e.center, (k * Math.PI) / 2, e.radius))];
-    case 'ARC': return [e.center, polar(e.center, e.startAngle, e.radius), polar(e.center, e.startAngle + normAngle(e.endAngle - e.startAngle) / 2, e.radius), polar(e.center, e.endAngle, e.radius)];
-    case 'LWPOLYLINE': return e.vertices;
-    case 'POINT': return [e.position];
-    case 'TEXT': return [e.position];
-    case 'ELLIPSE': return [e.center];
-    case 'RAY': case 'XLINE': return [e.base];
-    case '3DSOLID': return [{ x: e.matrix[12]!, y: e.matrix[13]! }];
-    case 'HATCH': return [];
-    case 'INSERT': return [e.position];
-  }
-};
 
 export { STANDARD_VIEW_DIRS };

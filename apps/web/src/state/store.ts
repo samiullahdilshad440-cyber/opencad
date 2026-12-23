@@ -46,6 +46,10 @@ export interface UiState {
   showNavBar: boolean;
   /** Open settings dialog page ("drafting:osnap", "linetype", "dimstyle"…), or null. */
   settingsPanel: string | null;
+  /** Block reference open in the Edit Attributes dialog. */
+  attribEdit: string | null;
+  /** MTEXT object open in the text editor. */
+  textEdit: string | null;
 
   setSelection(h: Handle[]): void;
   toggle(k: keyof Toggles): void;
@@ -63,6 +67,9 @@ export const host: CommandHost = {
     else if (name === 'properties') useUi.getState().set('showProperties', true);
     else useUi.getState().set('settingsPanel', name);
   },
+  editAttributes(h) { useUi.getState().set('attribEdit', h); },
+  editText(h) { useUi.getState().set('textEdit', h); },
+  attachFile(reload) { void import('../cloud/localFiles').then(({ attachDrawing, pickFile }) => pickFile('.ocad,.dxf,application/json').then((f) => f && attachDrawing(f, reload))); },
 };
 
 /** Set by the cloud layer (keeps the store free of a cloud import cycle). */
@@ -89,8 +96,13 @@ export const registerUiCommands = (...defs: CommandDefinition[]) => {
   useUi.getState().engine.register(...defs);
 };
 
+const ALIAS_KEY = 'opencad.aliases';
+
 const createEngine = (doc: CadDocument) => {
   const engine = new CommandEngine(doc, host).register(...ALL_COMMANDS);
+  // ALIASEDIT changes are yours: kept in this browser across drawings and sessions.
+  try { engine.aliases.applyUserAliases(JSON.parse(localStorage.getItem(ALIAS_KEY) ?? '{}') as Record<string, string>); } catch { /* ignore bad data */ }
+  engine.aliases.onUserChange = () => { try { localStorage.setItem(ALIAS_KEY, JSON.stringify(engine.aliases.userAliases())); } catch { /* storage full or blocked */ } };
   // LAYER without dash opens the palette; -LAYER keeps the command-line version.
   const builtinLayer = ALL_COMMANDS.find((c) => c.name === 'LAYER')!;
   engine.register({
@@ -171,6 +183,8 @@ export const useUi = create<UiState>((set, get) => ({
   showViewCube: true,
   showNavBar: true,
   settingsPanel: null,
+  attribEdit: null,
+  textEdit: null,
 
   setSelection(h) {
     // Picking one member of a group picks the whole group.
