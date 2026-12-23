@@ -69,6 +69,7 @@ const rows: Partial<Record<EntityType, Row<CadEntity>[]>> = {
   INSERT: R<In>([
     { label: 'Name', get: (e: In) => (e.dim ? `Dimension (${e.dim.kind})` : e.block) },
     { label: 'Measurement', get: (e: In) => (e.dim?.value !== undefined ? e.dim.value : '') },
+    { label: 'Associative', get: (e: In) => (e.dim ? (e.dim.assoc ? 'Yes' : 'No') : '') },
     { label: 'Position X', get: (e: In) => e.position.x, set: (e: In, v) => ({ ...e, position: { ...e.position, x: v } }) },
     { label: 'Position Y', get: (e: In) => e.position.y, set: (e: In, v) => ({ ...e, position: { ...e.position, y: v } }) },
     { label: 'Rotation', angle: true, get: (e: In) => normAngle(Math.atan2(e.xAxis.y, e.xAxis.x)) },

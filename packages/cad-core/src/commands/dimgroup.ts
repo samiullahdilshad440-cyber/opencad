@@ -1,5 +1,13 @@
 import type { CadEntity, DimMeta, InsertEntity } from '../entities/types';
+import { associate } from './dimrefs';
 import type { CommandContext } from './types';
+
+/** Set while an associative dimension is being rebuilt, so it keeps its existing attachments. */
+let regenerating = false;
+export const whileRegenerating = <T>(fn: () => T): T => {
+  regenerating = true;
+  try { return fn(); } finally { regenerating = false; }
+};
 
 /** Next free anonymous block name with the given prefix (*D1, *D2 … for dimensions). */
 export const nextAnonName = (doc: CommandContext['doc'], prefix: string): string => {
@@ -22,6 +30,12 @@ export const isDimension = (e: CadEntity): e is InsertEntity & { dim: DimMeta } 
  */
 export const asDimension = <T>(ctx: CommandContext, meta: DimMeta, draw: () => T): T => {
   const doc = ctx.doc;
+  // DIMASSOC=2 (the default): attach the defining points to the objects they sit on.
+  const mode = doc.sysvars.DIMASSOC;
+  if (!regenerating && mode !== 0 && mode !== 1) {
+    const a = associate(doc, meta);
+    if (a || meta.assoc) meta.assoc = { ...a, ...meta.assoc };
+  }
   const before = new Set(doc.entities.keys());
   const result = draw();
   ctx.doc.sysvars._LASTDIM = meta;

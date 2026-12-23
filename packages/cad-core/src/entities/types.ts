@@ -140,6 +140,26 @@ export interface DimMeta {
   /** Measured value as shown (before text override). */
   value?: number;
   text?: string;
+  /** Angular dimensions: the angle's vertex. */
+  vertex?: Vec2;
+  /** Associative dimensions: the objects each defining point is attached to (DIMASSOC=2). */
+  assoc?: DimAssoc;
+}
+
+/** Where a dimension's defining point sits on an object (an object snap kept by handle). */
+export interface DimRef {
+  h: Handle;
+  snap: 'start' | 'end' | 'mid' | 'center' | 'vertex' | 'node' | 'int' | 'radius';
+  /** Polyline vertex index. */
+  i?: number;
+  /** Second line for an intersection. */
+  h2?: Handle;
+}
+
+export interface DimAssoc {
+  p1?: DimRef;
+  p2?: DimRef;
+  vertex?: DimRef;
 }
 
 /** Block table entry. Contents are in block coordinates (the base point is the origin). */

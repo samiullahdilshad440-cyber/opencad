@@ -16,6 +16,12 @@ export const ColorSchema = z.discriminatedUnion('kind', [
 ]);
 
 export const HandleSchema = z.string().regex(/^[0-9A-F]{1,16}$/, 'handle must be uppercase hex');
+const DimRefSchema = z.object({
+  h: HandleSchema,
+  snap: z.enum(['start', 'end', 'mid', 'center', 'vertex', 'node', 'int', 'radius']),
+  i: z.number().int().nonnegative().optional(),
+  h2: HandleSchema.optional(),
+});
 const name = z.string().min(1).max(255);
 
 const base = {
@@ -89,6 +95,8 @@ export const EntitySchema: z.ZodType<CadEntity> = z.discriminatedUnion('type', [
       kind: z.enum(['linear', 'aligned', 'radial', 'diameter', 'angular', 'ordinate', 'leader']),
       p1: Vec2Schema.optional(), p2: Vec2Schema.optional(), loc: Vec2Schema.optional(),
       vertical: z.boolean().optional(), value: finite.optional(), text: z.string().max(5000).optional(),
+      vertex: Vec2Schema.optional(),
+      assoc: z.object({ p1: DimRefSchema.optional(), p2: DimRefSchema.optional(), vertex: DimRefSchema.optional() }).optional(),
     }).optional(),
   }),
 ]);

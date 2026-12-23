@@ -118,7 +118,7 @@ const radialDimensionDraw = (ctx: CommandContext, c: Vec2, r: number, loc: Vec2,
 
 /** Angular dimension: arc of radius |loc - v| from angle a0 sweeping CCW by `sweep`. */
 export const angularDimension = (ctx: CommandContext, v: Vec2, a0: number, sweep: number, loc: Vec2, ends: [Vec2, Vec2], override?: string) =>
-  asDimension(ctx, { kind: 'angular', p1: ends[0], p2: ends[1], loc, value: Math.abs(sweep), ...(override !== undefined && { text: override }) }, () => angularDimensionDraw(ctx, v, a0, sweep, loc, ends, override));
+  asDimension(ctx, { kind: 'angular', p1: ends[0], p2: ends[1], loc, vertex: v, value: Math.abs(sweep), ...(override !== undefined && { text: override }) }, () => angularDimensionDraw(ctx, v, a0, sweep, loc, ends, override));
 const angularDimensionDraw = (ctx: CommandContext, v: Vec2, a0: number, sweep: number, loc: Vec2, ends: [Vec2, Vec2], override?: string) => {
   const s = sizes(ctx);
   const R = dist(v, loc);
@@ -258,8 +258,11 @@ function* angular(ctx: CommandContext, first?: { handle: Handle; point: Vec2 }):
 
 const DIMANGULAR: CommandDefinition = { name: 'DIMANGULAR', *run(ctx) { yield* angular(ctx); } };
 
-export const ordinateDimension = (ctx: CommandContext, feature: Vec2, end: Vec2, axis: 'X' | 'Y' | 'auto', override?: string) =>
-  asDimension(ctx, { kind: 'ordinate', p1: feature, loc: end, ...(override !== undefined && { text: override }) }, () => ordinateDimensionDraw(ctx, feature, end, axis, override));
+export const ordinateDimension = (ctx: CommandContext, feature: Vec2, end: Vec2, axis: 'X' | 'Y' | 'auto', override?: string) => {
+  // Leader mostly vertical → X datum (shows the X coordinate), as in AutoCAD. Stored so a rebuild keeps the datum.
+  const xDatum = axis === 'auto' ? Math.abs(end.y - feature.y) >= Math.abs(end.x - feature.x) : axis === 'X';
+  return asDimension(ctx, { kind: 'ordinate', p1: feature, loc: end, vertical: xDatum, ...(override !== undefined && { text: override }) }, () => ordinateDimensionDraw(ctx, feature, end, xDatum ? 'X' : 'Y', override));
+};
 const ordinateDimensionDraw = (ctx: CommandContext, feature: Vec2, end: Vec2, axis: 'X' | 'Y' | 'auto', override?: string) => {
   const s = sizes(ctx);
   const org = (ctx.doc.sysvars.UCSORG as Vec2 | undefined) ?? { x: 0, y: 0 };

@@ -18,6 +18,9 @@ export class UndoStack {
   private open: UndoGroup | null = null;
   private depth = 0;
 
+  /** Called when a group opens, and just before the outermost group closes (still inside it, so its ops join the group). */
+  hooks: { begin?: () => void; commit?: () => void } = {};
+
   constructor(private readonly apply: (op: DocOp) => void, public limit = 500) {}
 
   get canUndo(): boolean { return this.undoList.length > 0; }
@@ -27,11 +30,12 @@ export class UndoStack {
   peekRedoLabel(): string | undefined { return this.redoList.at(-1)?.label; }
 
   begin(label: string): void {
-    if (this.depth++ === 0) this.open = { label, ops: [] };
+    if (this.depth++ === 0) { this.open = { label, ops: [] }; this.hooks.begin?.(); }
   }
 
   end(): void {
     if (this.depth === 0) throw new Error('UndoStack.end() without begin()');
+    if (this.depth === 1) this.hooks.commit?.();
     if (--this.depth > 0) return;
     const g = this.open!;
     this.open = null;

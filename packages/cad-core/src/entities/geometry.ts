@@ -249,6 +249,7 @@ export const transformEntity = <T extends CadEntity>(e: T, m: Affine2): T => {
         if (d.p1) d.p1 = apply(m, d.p1);
         if (d.p2) d.p2 = apply(m, d.p2);
         if (d.loc) d.loc = apply(m, d.loc);
+        if (d.vertex) d.vertex = apply(m, d.vertex);
         out.dim = d;
       }
       break;

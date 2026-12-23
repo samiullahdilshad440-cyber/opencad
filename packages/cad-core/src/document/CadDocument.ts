@@ -92,9 +92,26 @@ export class CadDocument {
   private listeners = new Set<DocListener>();
   private pending: DocOp[] = [];
   private batchDepth = 0;
+  /**
+   * Run as each undo group closes, with the objects it changed or erased, so
+   * dependent objects (associative dimensions) update inside the same undo step.
+   */
+  static readonly commitHooks: ((doc: CadDocument, touched: ReadonlySet<Handle>) => void)[] = [];
+  private touched = new Set<Handle>();
+  private committing = false;
 
   constructor() {
     this.undo = new UndoStack((op) => this.applyOp(op));
+    this.undo.hooks = {
+      begin: () => this.touched.clear(),
+      commit: () => {
+        if (this.committing || !this.touched.size) return;
+        const t = this.touched;
+        this.touched = new Set();
+        this.committing = true;
+        try { for (const h of CadDocument.commitHooks) h(this, t); } finally { this.committing = false; this.touched.clear(); }
+      },
+    };
     this.layers.set('0', defaultLayer('0'));
     this.layers.set('Defpoints', defaultLayer('Defpoints', { plot: false }));
   }
@@ -162,8 +179,16 @@ export class CadDocument {
 
   /** Apply + record for undo. */
   exec(op: DocOp, label?: string): void {
+    // A lone edit (Properties, grips) becomes its own group so commit hooks join its undo step.
+    if (!this.undo.inGroup && CadDocument.commitHooks.length) {
+      this.undo.begin(label ?? 'EDIT');
+      try { this.exec(op, label); } finally { this.undo.end(); }
+      return;
+    }
     this.applyOp(op);
     this.undo.record(op, label);
+    if (op.op === 'entity.modify') this.touched.add(op.after.handle);
+    else if (op.op === 'entity.delete') this.touched.add(op.entity.handle);
   }
 
   // ─── Handles ─────────────────────────────────────────────────────────────
