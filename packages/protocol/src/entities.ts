@@ -1,4 +1,4 @@
-import type { CadEntity, Layer } from '@opencad/cad-core';
+import type { BlockDef, CadEntity, Layer } from '@opencad/cad-core';
 import { z } from 'zod';
 
 /**
@@ -43,10 +43,15 @@ export const SolidShapeSchema = z.discriminatedUnion('kind', [
     topRadius: z.number().finite().min(0).lt(1e12), height: dim, rotation: finite,
   }),
   z.object({ kind: z.literal('TORUS'), radius, tubeRadius: radius }),
+  z.object({
+    kind: z.literal('MESH'),
+    positions: z.array(finite).max(6_000_000), normals: z.array(finite).max(6_000_000),
+    indices: z.array(z.number().int().nonnegative()).max(6_000_000), edges: z.array(z.array(finite).max(1_000_000)).max(200_000),
+  }),
   z.object({ kind: z.literal('PRISM'), profile: z.array(z.object({ x: finite, y: finite })).min(3).max(100_000), height: dim }),
 ]);
 
-export const EntitySchema = z.discriminatedUnion('type', [
+export const EntitySchema: z.ZodType<CadEntity> = z.discriminatedUnion('type', [
   z.object({ ...base, type: z.literal('LINE'), start: Vec2Schema, end: Vec2Schema }),
   z.object({ ...base, type: z.literal('RAY'), base: Vec2Schema, dir: Vec2Schema }),
   z.object({ ...base, type: z.literal('XLINE'), base: Vec2Schema, dir: Vec2Schema }),
@@ -55,7 +60,7 @@ export const EntitySchema = z.discriminatedUnion('type', [
   z.object({ ...base, type: z.literal('POINT'), position: Vec2Schema }),
   z.object({
     ...base, type: z.literal('LWPOLYLINE'),
-    vertices: z.array(z.object({ x: finite, y: finite, bulge: finite })).min(2).max(100_000),
+    vertices: z.array(z.object({ x: finite, y: finite, bulge: finite, startWidth: finite.min(0).optional(), endWidth: finite.min(0).optional() })).min(2).max(100_000),
     closed: z.boolean(), constantWidth: z.number().finite().min(0),
   }),
   z.object({
@@ -67,7 +72,24 @@ export const EntitySchema = z.discriminatedUnion('type', [
     value: z.string().max(10_000), style: name,
   }),
   z.object({ ...base, type: z.literal('3DSOLID'), shape: SolidShapeSchema, matrix: z.array(finite).length(16) }),
-]) satisfies z.ZodType<CadEntity>;
+  z.object({
+    ...base, type: z.literal('HATCH'),
+    loops: z.array(z.array(z.object({ x: finite, y: finite, bulge: finite })).min(2).max(100_000)).min(1).max(10_000),
+    pattern: z.string().min(1).max(64), scale: positive, angle: finite,
+    gradient: z.object({
+      name: z.enum(['LINEAR', 'CYLINDER', 'INVCYLINDER', 'SPHERICAL', 'INVSPHERICAL', 'HEMISPHERICAL', 'CURVED']),
+      color2: ColorSchema, angle: finite, centered: z.boolean(),
+    }).nullable(),
+  }),
+  z.object({
+    ...base, type: z.literal('INSERT'), block: name, position: Vec2Schema, xAxis: Vec2Schema, yAxis: Vec2Schema,
+    entities: z.array(z.lazy(() => EntitySchema)).max(500_000),
+  }),
+]);
+
+export const BlockDefSchema = z.object({
+  name, description: z.string().max(1024), entities: z.array(EntitySchema).max(500_000),
+}) satisfies z.ZodType<BlockDef>;
 
 export const LayerSchema = z.object({
   name, color: ColorSchema, linetype: name, lineweight: z.number().int().min(-3).max(211),
@@ -82,6 +104,7 @@ export const DocOpSchema = z.discriminatedUnion('op', [
   z.object({ op: z.literal('layer.create'), layer: LayerSchema }),
   z.object({ op: z.literal('layer.delete'), layer: LayerSchema }),
   z.object({ op: z.literal('layer.modify'), before: LayerSchema, after: LayerSchema }),
+  z.object({ op: z.literal('block.set'), name, before: BlockDefSchema.nullable(), after: BlockDefSchema.nullable() }),
   z.object({ op: z.literal('sysvar.set'), name: z.string().regex(/^[A-Z][A-Z0-9_]{0,31}$/), before: z.unknown(), after: z.unknown() }),
 ]);
 
@@ -91,4 +114,5 @@ export const DocumentSnapshotSchema = z.object({
   sysvars: z.record(z.unknown()),
   layers: z.array(LayerSchema).max(10_000),
   entities: z.array(EntitySchema).max(2_000_000),
+  blocks: z.array(BlockDefSchema).max(100_000).optional(),
 });

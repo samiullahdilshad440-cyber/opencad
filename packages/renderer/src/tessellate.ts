@@ -1,5 +1,5 @@
 import {
-  ellipsePoint, solidMesh, transformMesh, type CadEntity, type Layer, type SolidEntity, type SolidMesh,
+  ellipsePoint, hatchRings, hatchSegments, insertChildren, solidMesh, transformMesh, type CadEntity, type HatchEntity, type Layer, type SolidEntity, type SolidMesh,
 } from '@opencad/cad-core';
 import { colorRgb, effectiveColor, effectiveLineweight, effectiveTransparency, isAci7, lineweightPx } from './colors';
 import { linetypeIndex } from './linetypes';
@@ -111,7 +111,28 @@ export interface TessContext {
   /** World units per pixel the chunk is tessellated for. */
   lod: number;
   isolines: number;
+  /** Drawing units per pattern millimetre (patternUnit(INSUNITS)). */
+  unit?: number;
 }
+
+/** Clipped pattern lines of a hatch (memoised per entity + unit); null = too dense to draw. */
+const hatchCache = new WeakMap<HatchEntity, { unit: number; segs: number[] | null }>();
+export const hatchLines = (e: HatchEntity, unit: number): number[] | null => {
+  const hit = hatchCache.get(e);
+  if (hit && hit.unit === unit) return hit.segs;
+  const segs = hatchSegments(e, hatchRings(e), unit);
+  hatchCache.set(e, { unit, segs });
+  return segs;
+};
+
+/** Outline of a hatch's boundary loops (selection highlight, too-dense fallback). */
+export const hatchOutline = (e: HatchEntity, b: SegmentBuilder): void => {
+  for (const r of hatchRings(e)) {
+    const flat: number[] = [];
+    for (const p of r) flat.push(p.x, p.y, 0);
+    b.polyline(flat, true);
+  }
+};
 
 /** Display edges of a solid in world coordinates (memoised per entity + ISOLINES). */
 const edgeCache = new WeakMap<SolidEntity, { iso: number; mesh: SolidMesh }>();
@@ -205,6 +226,16 @@ export const tessellateEntity = (e: CadEntity, b: SegmentBuilder, ctx: TessConte
       if (e.height / lod >= 2) return;
       const w = e.value.length * e.height * 0.6;
       b.seg(e.position.x, e.position.y, 0, e.position.x + Math.cos(e.rotation) * w, e.position.y + Math.sin(e.rotation) * w, 0, 0);
+      return;
+    }
+    case 'INSERT':
+      for (const c of insertChildren(e)) tessellateEntity(c, b, ctx);
+      return;
+    case 'HATCH': {
+      b.lt = 0;
+      const segs = hatchLines(e, ctx.unit ?? 1);
+      if (segs === null) { hatchOutline(e, b); return; }
+      for (let i = 0; i < segs.length; i += 4) b.seg(segs[i]!, segs[i + 1]!, 0, segs[i + 2]!, segs[i + 3]!, 0, 0);
       return;
     }
     case 'RAY':

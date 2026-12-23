@@ -1,6 +1,6 @@
 import { memo, useState } from 'react';
 import {
-  deg2rad, entityLength, unitsLabel, formatNumber, mat4Det3, normAngle, rad2deg, shapeVolume, type CadEntity, type Color, type EntityType,
+  deg2rad, entityLength, hatchArea, hatchRings, unitsLabel, formatNumber, mat4Det3, normAngle, rad2deg, shapeVolume, type CadEntity, type Color, type EntityType,
 } from '@opencad/cad-core';
 import { colorLabel, LINEWEIGHTS, lineweightLabel, STANDARD_COLORS } from '../../cad/colors';
 import { editEntities, applyProp } from '../../state/actions';
@@ -59,6 +59,26 @@ const rows: Partial<Record<EntityType, Row<CadEntity>[]>> = {
     { label: 'Position Z', get: (e: So) => e.matrix[14]! },
     { label: 'Volume', get: (e: So) => shapeVolume(e.shape) * Math.abs(mat4Det3(e.matrix)) },
   ]),
+  HATCH: R<Ha>([
+    { label: 'Pattern', get: (e: Ha) => (e.gradient ? `Gradient ${e.gradient.name}` : e.pattern) },
+    { label: 'Scale', get: (e: Ha) => e.scale, set: (e: Ha, v) => (v > 0 ? { ...e, scale: v } : e) },
+    { label: 'Angle', angle: true, get: (e: Ha) => e.angle, set: (e: Ha, v) => ({ ...e, angle: v }) },
+    { label: 'Boundaries', get: (e: Ha) => e.loops.length },
+    { label: 'Area', get: (e: Ha) => hatchArea(hatchRings(e)) },
+  ]),
+  INSERT: R<In>([
+    { label: 'Name', get: (e: In) => e.block },
+    { label: 'Position X', get: (e: In) => e.position.x, set: (e: In, v) => ({ ...e, position: { ...e.position, x: v } }) },
+    { label: 'Position Y', get: (e: In) => e.position.y, set: (e: In, v) => ({ ...e, position: { ...e.position, y: v } }) },
+    { label: 'Rotation', angle: true, get: (e: In) => normAngle(Math.atan2(e.xAxis.y, e.xAxis.x)) },
+    { label: 'Scale', get: (e: In) => Math.hypot(e.xAxis.x, e.xAxis.y),
+      set: (e: In, v) => {
+        if (!(v > 0)) return e;
+        const k = v / Math.hypot(e.xAxis.x, e.xAxis.y);
+        return { ...e, xAxis: { x: e.xAxis.x * k, y: e.xAxis.y * k }, yAxis: { x: e.yAxis.x * k, y: e.yAxis.y * k } };
+      } },
+    { label: 'Objects', get: (e: In) => e.entities.length },
+  ]),
   TEXT: R<Tx>([
     { label: 'Position X', get: (e: Tx) => e.position.x, set: (e: Tx, v) => ({ ...e, position: { ...e.position, x: v } }) },
     { label: 'Position Y', get: (e: Tx) => e.position.y, set: (e: Tx, v) => ({ ...e, position: { ...e.position, y: v } }) },
@@ -68,7 +88,7 @@ const rows: Partial<Record<EntityType, Row<CadEntity>[]>> = {
 };
 type Ln = Extract<CadEntity, { type: 'LINE' }>; type Ci = Extract<CadEntity, { type: 'CIRCLE' }>;
 type Ar = Extract<CadEntity, { type: 'ARC' }>; type Pl = Extract<CadEntity, { type: 'LWPOLYLINE' }>;
-type Pt = Extract<CadEntity, { type: 'POINT' }>; type Tx = Extract<CadEntity, { type: 'TEXT' }>;
+type Pt = Extract<CadEntity, { type: 'POINT' }>; type Ha = Extract<CadEntity, { type: 'HATCH' }>; type In = Extract<CadEntity, { type: 'INSERT' }>; type Tx = Extract<CadEntity, { type: 'TEXT' }>;
 type So = Extract<CadEntity, { type: '3DSOLID' }>;
 
 const polyArea = (e: Pl) => {
@@ -79,7 +99,7 @@ const polyArea = (e: Pl) => {
 };
 
 const TYPE_LABEL: Record<EntityType, string> = {
-  LINE: 'Line', RAY: 'Ray', XLINE: 'Xline', CIRCLE: 'Circle', ARC: 'Arc', POINT: 'Point', LWPOLYLINE: 'Polyline', ELLIPSE: 'Ellipse', TEXT: 'Text', '3DSOLID': '3D Solid',
+  LINE: 'Line', RAY: 'Ray', XLINE: 'Xline', CIRCLE: 'Circle', ARC: 'Arc', POINT: 'Point', LWPOLYLINE: 'Polyline', ELLIPSE: 'Ellipse', TEXT: 'Text', HATCH: 'Hatch', INSERT: 'Block Reference', '3DSOLID': '3D Solid',
 };
 
 const ValueInput = ({ value, onCommit, readOnly }: { value: string; onCommit?: (v: string) => void; readOnly?: boolean }) => {

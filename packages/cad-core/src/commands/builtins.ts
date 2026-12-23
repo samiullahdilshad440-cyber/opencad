@@ -1,10 +1,13 @@
-import { entityDistance, transformEntity } from '../entities/geometry';
+import { entityBBox, entityDistance, transformEntity } from '../entities/geometry';
+import { loopPoints } from '../entities/hatch';
 import type { CadEntity, EntityGeometry, Handle, PolylineVertex } from '../entities/types';
 import { reflection, rotation, scaling, translation, type Affine2 } from '../math/affine';
 import { normAngle, rad2deg } from '../math/angle';
 import { arcFrom3Points, circumcenter } from '../math/primitives';
 import { angleOf, dist, equals, mid, polar, sub, type Vec2 } from '../math/vec';
 import { filletLines, FilletError } from '../modify/fillet';
+import { ttrCenter } from '../modify/tangent';
+import { cornerPolyline } from './modify2';
 import { offsetEntity } from '../modify/offset';
 import { extendLine, trimEntity } from '../modify/trim';
 import { formatNumber } from './coords';
@@ -38,9 +41,9 @@ export function* selectObjects(ctx: CommandContext, message = 'Select objects'):
   return handles;
 }
 
-const isPoint = (r: PromptResult): r is Extract<PromptResult, { kind: 'point' }> => r.kind === 'point';
+export const isPoint = (r: PromptResult): r is Extract<PromptResult, { kind: 'point' }> => r.kind === 'point';
 
-function* getDistance(message: string, base: Vec2 | undefined, def: number | undefined): Generator<PromptRequest, number | null, PromptResult> {
+export function* getDistance(message: string, base: Vec2 | undefined, def: number | undefined): Generator<PromptRequest, number | null, PromptResult> {
   const r = yield { type: 'distance', message, ...(base && { base }), ...(def !== undefined && def >= 0 && { defaultValue: def }) };
   if (r.kind === 'number') return r.value;
   if (r.kind === 'point' && base) return dist(base, r.point);
@@ -146,7 +149,21 @@ const CIRCLE: CommandDefinition = {
       add(ctx, { type: 'CIRCLE', center: mid(a.point, b.point), radius: dist(a.point, b.point) / 2 });
       return;
     }
-    if (r0.kind === 'keyword') { ctx.print('TTR is not available yet.'); return; }
+    if (r0.kind === 'keyword') {
+      // Ttr: two tangent objects and a radius.
+      const a = yield { type: 'entity', message: 'Specify point on object for first tangent of circle' };
+      if (a.kind !== 'entity') return;
+      const b = yield { type: 'entity', message: 'Specify point on object for second tangent of circle' };
+      if (b.kind !== 'entity') return;
+      const lastR = (ctx.doc.sysvars.CIRCLERAD as number | undefined) ?? 0;
+      const rr = yield* getDistance('Specify radius of circle', undefined, lastR > 0 ? lastR : undefined);
+      if (rr === null) return;
+      const c = ttrCenter(ctx.doc.require(a.handle), a.point, ctx.doc.require(b.handle), b.point, rr);
+      if (!c) { ctx.print('Circle does not exist.'); return; }
+      ctx.doc.sysvars.CIRCLERAD = rr;
+      add(ctx, { type: 'CIRCLE', center: c, radius: rr });
+      return;
+    }
     if (!isPoint(r0)) return;
     const center = r0.point;
     const lastR = (ctx.doc.sysvars.CIRCLERAD as number | undefined) ?? 0;
@@ -195,7 +212,8 @@ const PLINE: CommandDefinition = {
   *run(ctx) {
     const r0 = yield { type: 'point', message: 'Specify start point' };
     if (!isPoint(r0)) return;
-    ctx.print('Current line-width is 0.0000');
+    let w0 = (ctx.doc.sysvars.PLINEWID as number | undefined) ?? 0, w1 = w0;
+    ctx.print(`Current line-width is ${formatNumber(w0)}`);
     const verts: PolylineVertex[] = [{ ...r0.point, bulge: 0 }];
     let arcMode = false;
     let closed = false;
@@ -235,7 +253,18 @@ const PLINE: CommandDefinition = {
             verts.push({ ...polar(last, t, len), bulge: 0 });
             continue;
           }
-          default: ctx.print(`${r.value} is not available yet.`); continue;
+          case 'Width':
+          case 'Halfwidth': {
+            const k = r.value === 'Width' ? 1 : 2;
+            const a = yield* getDistance(`Specify starting ${r.value === 'Width' ? 'width' : 'half-width'}`, undefined, w1 / k);
+            if (a === null) continue;
+            const b = yield* getDistance(`Specify ending ${r.value === 'Width' ? 'width' : 'half-width'}`, undefined, a);
+            if (b === null) continue;
+            w0 = a * k; w1 = b * k;
+            ctx.doc.sysvars.PLINEWID = w1;
+            continue;
+          }
+          default: continue;
         }
         break;
       }
@@ -245,40 +274,187 @@ const PLINE: CommandDefinition = {
         const sweep = 2 * normSigned(angleOf(last, r.point) - t);
         last.bulge = Math.tan(sweep / 4);
       }
+      // The segment leaving `last` gets the current widths; later segments continue at the ending width.
+      last.startWidth = w0; last.endWidth = w1;
+      w0 = w1;
       verts.push({ ...r.point, bulge: 0 });
     }
     if (verts.length < 2) return;
     if (closed && verts.length >= 2 && equals(verts[0]!, verts.at(-1)!)) verts.pop();
-    add(ctx, { type: 'LWPOLYLINE', vertices: verts, closed, constantWidth: 0 });
+    if (closed) { verts.at(-1)!.startWidth = w0; verts.at(-1)!.endWidth = w1; }
+    add(ctx, { type: 'LWPOLYLINE', vertices: widthsToConstant(verts, closed), closed, constantWidth: constantOf(verts, closed) });
   },
 };
+/** Uniform widths collapse to the polyline's constantWidth (like AutoCAD's "global width"). */
+const segWidths = (verts: PolylineVertex[], closed: boolean) => verts.slice(0, closed ? verts.length : verts.length - 1).flatMap((v) => [v.startWidth ?? 0, v.endWidth ?? 0]);
+const constantOf = (verts: PolylineVertex[], closed: boolean) => { const w = segWidths(verts, closed); return w.length && w.every((x) => x === w[0]) ? w[0]! : 0; };
+const widthsToConstant = (verts: PolylineVertex[], closed: boolean): PolylineVertex[] => {
+  const w = segWidths(verts, closed);
+  const uniform = !w.length || w.every((x) => x === w[0]);
+  return verts.map(({ startWidth, endWidth, ...v }) => (uniform ? v : { ...v, startWidth: startWidth ?? 0, endWidth: endWidth ?? 0 }));
+};
+
 /** Normalise to (-π, π]. */
-const normSigned = (a: number) => { const n = normAngle(a); return n > Math.PI ? n - 2 * Math.PI : n; };
+export const normSigned = (a: number) => { const n = normAngle(a); return n > Math.PI ? n - 2 * Math.PI : n; };
+
+/** Rectangle corners → polyline vertices with optional chamfered or filleted corners. */
+const rectVertices = (pts: Vec2[], mode: { chamfer?: [number, number]; fillet?: number }): PolylineVertex[] => {
+  const verts = pts.map((p) => ({ x: p.x, y: p.y, bulge: 0 }));
+  const sides = pts.map((p, i) => dist(p, pts[(i + 1) % 4]!));
+  if (mode.fillet && mode.fillet > 0) {
+    const r = mode.fillet;
+    if (sides.some((l) => 2 * r > l + 1e-9)) return verts; // too small for the radius: square corners, like AutoCAD
+    return cornerVerts(pts, (prev, at, next) => {
+      const u1 = unitV(sub(prev, at)), u2 = unitV(sub(next, at));
+      const turn = (at.x - prev.x) * (next.y - at.y) - (at.y - prev.y) * (next.x - at.x);
+      return [{ x: at.x + u1.x * r, y: at.y + u1.y * r, bulge: Math.sign(turn) * Math.tan(Math.PI / 8) }, { x: at.x + u2.x * r, y: at.y + u2.y * r, bulge: 0 }];
+    });
+  }
+  if (mode.chamfer && (mode.chamfer[0] > 0 || mode.chamfer[1] > 0)) {
+    const [d1, d2] = mode.chamfer;
+    if (sides.some((l) => d1 + d2 > l + 1e-9)) return verts;
+    return cornerVerts(pts, (prev, at, next) => {
+      const u1 = unitV(sub(prev, at)), u2 = unitV(sub(next, at));
+      return [{ x: at.x + u1.x * d1, y: at.y + u1.y * d1, bulge: 0 }, { x: at.x + u2.x * d2, y: at.y + u2.y * d2, bulge: 0 }];
+    });
+  }
+  return verts;
+};
+const unitV = (v: Vec2): Vec2 => { const l = Math.hypot(v.x, v.y) || 1; return { x: v.x / l, y: v.y / l }; };
+const cornerVerts = (pts: Vec2[], f: (prev: Vec2, at: Vec2, next: Vec2) => PolylineVertex[]) =>
+  pts.flatMap((p, i) => f(pts[(i + 3) % 4]!, p, pts[(i + 1) % 4]!));
 
 const RECTANG: CommandDefinition = {
   name: 'RECTANG',
   *run(ctx) {
-    const a = yield { type: 'point', message: 'Specify first corner point', keywords: ['Chamfer', 'Elevation', 'Fillet', 'Thickness', 'Width'] };
-    if (a.kind === 'keyword') { ctx.print(`${a.value} option is not available yet.`); return; }
-    if (!isPoint(a)) return;
-    let b = yield { type: 'point', message: 'Specify other corner point', keywords: ['Area', 'Dimensions', 'Rotation'], base: a.point };
-    if (b.kind === 'keyword' && b.value === 'Dimensions') {
-      const w = yield* getDistance('Specify length for rectangles', undefined, 10);
-      const h = yield* getDistance('Specify width for rectangles', undefined, 10);
-      if (w === null || h === null) return;
-      const side = yield { type: 'point', message: 'Specify other corner point', base: a.point };
-      if (!isPoint(side)) return;
-      const sx = Math.sign(side.point.x - a.point.x) || 1, sy = Math.sign(side.point.y - a.point.y) || 1;
-      b = { kind: 'point', point: { x: a.point.x + w * sx, y: a.point.y + h * sy } };
+    const sv = ctx.doc.sysvars;
+    const num = (k: string, d = 0) => (typeof sv[k] === 'number' ? (sv[k] as number) : d);
+    // Options persist between RECTANG runs, like AutoCAD.
+    let mode: 'none' | 'chamfer' | 'fillet' = (sv._RECMODE as 'none' | 'chamfer' | 'fillet') ?? 'none';
+    let a: PromptResult;
+    for (;;) {
+      const status = [
+        mode === 'chamfer' ? `Chamfer=${formatNumber(num('_RECCH1'))} x ${formatNumber(num('_RECCH2'))}` : '',
+        mode === 'fillet' ? `Fillet=${formatNumber(num('_RECFIL'))}` : '',
+        num('_RECWID') ? `Width=${formatNumber(num('_RECWID'))}` : '',
+        num('_RECELEV') ? `Elevation=${formatNumber(num('_RECELEV'))}` : '',
+        num('_RECTHK') ? `Thickness=${formatNumber(num('_RECTHK'))}` : '',
+      ].filter(Boolean);
+      if (status.length) ctx.print(`Current rectangle modes:  ${status.join('  ')}`);
+      a = yield { type: 'point', message: 'Specify first corner point', keywords: ['Chamfer', 'Elevation', 'Fillet', 'Thickness', 'Width'] };
+      if (a.kind !== 'keyword') break;
+      switch (a.value) {
+        case 'Chamfer': {
+          const d1 = yield* getDistance('Specify first chamfer distance for rectangles', undefined, num('_RECCH1'));
+          if (d1 === null) return;
+          const d2 = yield* getDistance('Specify second chamfer distance for rectangles', undefined, d1);
+          if (d2 === null) return;
+          sv._RECCH1 = d1; sv._RECCH2 = d2; mode = d1 > 0 || d2 > 0 ? 'chamfer' : 'none';
+          break;
+        }
+        case 'Fillet': {
+          const r = yield* getDistance('Specify fillet radius for rectangles', undefined, num('_RECFIL'));
+          if (r === null) return;
+          sv._RECFIL = r; mode = r > 0 ? 'fillet' : 'none';
+          break;
+        }
+        case 'Width': {
+          const w = yield* getDistance('Specify line width for rectangles', undefined, num('_RECWID'));
+          if (w === null) return;
+          sv._RECWID = w;
+          break;
+        }
+        case 'Elevation': {
+          const z = yield { type: 'distance', message: 'Specify the elevation for rectangles', defaultValue: num('_RECELEV') };
+          if (z.kind !== 'number') return;
+          sv._RECELEV = z.value;
+          break;
+        }
+        case 'Thickness': {
+          const t = yield { type: 'distance', message: 'Specify thickness for rectangles', defaultValue: num('_RECTHK') };
+          if (t.kind !== 'number') return;
+          sv._RECTHK = t.value;
+          break;
+        }
+      }
+      sv._RECMODE = mode;
     }
-    if (!isPoint(b)) return;
-    const p = a.point, q = b.point;
-    if (Math.abs(p.x - q.x) < 1e-12 || Math.abs(p.y - q.y) < 1e-12) throw new Error('Rectangle has zero width or height.');
-    add(ctx, {
-      type: 'LWPOLYLINE', closed: true, constantWidth: 0,
-      vertices: [{ x: p.x, y: p.y, bulge: 0 }, { x: q.x, y: p.y, bulge: 0 }, { x: q.x, y: q.y, bulge: 0 }, { x: p.x, y: q.y, bulge: 0 }],
-    });
+    if (!isPoint(a)) return;
+    const p = a.point;
+    let rot = 0;
+    let q: Vec2 | null = null;
+    while (!q) {
+      const b = yield { type: 'point', message: 'Specify other corner point', keywords: ['Area', 'Dimensions', 'Rotation'], base: p };
+      if (isPoint(b)) { q = b.point; break; }
+      if (b.kind !== 'keyword') return;
+      if (b.value === 'Rotation') {
+        const r = yield { type: 'angle', message: 'Specify rotation angle', base: p, defaultValue: rad2deg(rot) };
+        if (r.kind === 'number') rot = r.value;
+        continue;
+      }
+      if (b.value === 'Dimensions') {
+        const w = yield* getDistance('Specify length for rectangles', undefined, num('_RECLEN', 10));
+        const h = w === null ? null : yield* getDistance('Specify width for rectangles', undefined, num('_RECWIDTH', 10));
+        if (w === null || h === null) return;
+        sv._RECLEN = w; sv._RECWIDTH = h;
+        const side = yield { type: 'point', message: 'Specify other corner point', base: p };
+        if (!isPoint(side)) return;
+        // Side chosen in the rotated frame.
+        const lx = (side.point.x - p.x) * Math.cos(rot) + (side.point.y - p.y) * Math.sin(rot);
+        const ly = -(side.point.x - p.x) * Math.sin(rot) + (side.point.y - p.y) * Math.cos(rot);
+        q = local(p, rot, w * (Math.sign(lx) || 1), h * (Math.sign(ly) || 1));
+        break;
+      }
+      // Area: one side from the area and the other side.
+      const area = yield* getDistance('Enter area of rectangle in current units', undefined, num('_RECAREA', 100));
+      if (area === null || !(area > 0)) return;
+      sv._RECAREA = area;
+      const k = yield { type: 'keyword', message: 'Calculate rectangle dimensions based on', keywords: ['Length', 'Width'], defaultValue: 'Length' };
+      if (k.kind !== 'keyword') return;
+      const s1 = yield* getDistance(`Enter rectangle ${k.value === 'Length' ? 'length' : 'width'}`, undefined, 10);
+      if (s1 === null || !(s1 > 0)) return;
+      const [w, h] = k.value === 'Length' ? [s1, area / s1] : [area / s1, s1];
+      q = local(p, rot, w, h);
+    }
+    // Corner q in the rectangle's frame.
+    const lx = (q.x - p.x) * Math.cos(rot) + (q.y - p.y) * Math.sin(rot);
+    const ly = -(q.x - p.x) * Math.sin(rot) + (q.y - p.y) * Math.cos(rot);
+    if (Math.abs(lx) < 1e-12 || Math.abs(ly) < 1e-12) throw new Error('Rectangle has zero width or height.');
+    let pts = [p, local(p, rot, lx, 0), local(p, rot, lx, ly), local(p, rot, 0, ly)];
+    // Keep the polyline counter-clockwise.
+    if (lx * ly < 0) pts = [pts[0]!, pts[3]!, pts[2]!, pts[1]!];
+    const vertices = rectVertices(pts, mode === 'chamfer' ? { chamfer: [num('_RECCH1'), num('_RECCH2')] } : mode === 'fillet' ? { fillet: num('_RECFIL') } : {});
+    const elev = num('_RECELEV'), thick = num('_RECTHK');
+    if (elev || thick) {
+      // Elevation/thickness need 3D: the rectangle becomes a 3D object (walls when it has thickness).
+      add(ctx, rectWalls(vertices, elev, thick));
+      return;
+    }
+    add(ctx, { type: 'LWPOLYLINE', closed: true, constantWidth: num('_RECWID'), vertices });
   },
+};
+const local = (o: Vec2, rot: number, x: number, y: number): Vec2 => ({ x: o.x + x * Math.cos(rot) - y * Math.sin(rot), y: o.y + x * Math.sin(rot) + y * Math.cos(rot) });
+
+/** A rectangle at an elevation, with optional thickness walls, as a mesh object. */
+const rectWalls = (verts: PolylineVertex[], z: number, t: number): EntityGeometry => {
+  const ring = loopPoints(verts, 0.01);
+  const positions: number[] = [], normals: number[] = [], indices: number[] = [];
+  const edges: number[][] = [ring.flatMap((p) => [p.x, p.y, z]).concat([ring[0]!.x, ring[0]!.y, z])];
+  if (t) {
+    edges.push(ring.flatMap((p) => [p.x, p.y, z + t]).concat([ring[0]!.x, ring[0]!.y, z + t]));
+    ring.forEach((p, i) => {
+      const q = ring[(i + 1) % ring.length]!;
+      const l = Math.hypot(q.x - p.x, q.y - p.y) || 1, nx = (q.y - p.y) / l, ny = -(q.x - p.x) / l;
+      const base = positions.length / 3;
+      positions.push(p.x, p.y, z, q.x, q.y, z, q.x, q.y, z + t, p.x, p.y, z + t);
+      normals.push(nx, ny, 0, nx, ny, 0, nx, ny, 0, nx, ny, 0);
+      // Both faces: walls are thin surfaces.
+      indices.push(base, base + 1, base + 2, base, base + 2, base + 3, base, base + 2, base + 1, base, base + 3, base + 2);
+    });
+    // Vertical edges only at real corners.
+    for (const v of verts) edges.push([v.x, v.y, z, v.x, v.y, z + t]);
+  }
+  return { type: '3DSOLID', shape: { kind: 'MESH', positions, normals, indices, edges }, matrix: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1] };
 };
 
 const POLYGON: CommandDefinition = {
@@ -340,7 +516,7 @@ const ERASE: CommandDefinition = {
   },
 };
 
-function* basePointAndDisplacement(ctx: CommandContext, secondMsg: string): Generator<PromptRequest, [Vec2, Vec2] | null, PromptResult> {
+export function* basePointAndDisplacement(ctx: CommandContext, secondMsg: string): Generator<PromptRequest, [Vec2, Vec2] | null, PromptResult> {
   const b = yield { type: 'point', message: 'Specify base point', keywords: ['Displacement'], defaultValue: 'Displacement' };
   if (b.kind === 'keyword') {
     const d = yield { type: 'point', message: 'Specify displacement', defaultValue: '0.0000,0.0000' };
@@ -354,10 +530,10 @@ function* basePointAndDisplacement(ctx: CommandContext, secondMsg: string): Gene
   return [b.point, s.point];
 }
 
-const transformAll = (ctx: CommandContext, hs: Handle[], m: Affine2) =>
+export const transformAll = (ctx: CommandContext, hs: Handle[], m: Affine2) =>
   ctx.doc.batch(() => { for (const h of hs) ctx.doc.modifyEntity(h, (e) => transformEntity(e, m)); });
 
-const copyAll = (ctx: CommandContext, hs: Handle[], m: Affine2) =>
+export const copyAll = (ctx: CommandContext, hs: Handle[], m: Affine2) =>
   ctx.doc.batch(() => {
     for (const h of hs) {
       const { handle: _h, ...rest } = transformEntity(ctx.doc.require(h), m);
@@ -382,16 +558,50 @@ const COPY: CommandDefinition = {
   *run(ctx) {
     const hs = yield* selectObjects(ctx);
     if (!hs.length) return;
-    ctx.print('Current settings:  Copy mode = Multiple');
-    const b = yield { type: 'point', message: 'Specify base point', keywords: ['Displacement', 'mOde'] };
-    if (!isPoint(b)) return;
+    const sv = ctx.doc.sysvars;
     for (;;) {
-      const s = yield { type: 'point', message: 'Specify second point', keywords: ['Array', 'Exit', 'Undo'], base: b.point, allowNone: true };
-      if (s.kind === 'none' || (s.kind === 'keyword' && s.value === 'Exit')) return;
-      if (s.kind === 'keyword' && s.value === 'Undo') { for (let i = 0; i < hs.length; i++) ctx.doc.undo.popLastOp(); continue; }
-      if (s.kind === 'keyword') { ctx.print(`${s.value} is not available yet.`); continue; }
-      if (!isPoint(s)) return;
-      copyAll(ctx, hs, translation(s.point.x - b.point.x, s.point.y - b.point.y));
+      const single = sv.COPYMODE === 1;
+      ctx.print(`Current settings:  Copy mode = ${single ? 'Single' : 'Multiple'}`);
+      const b = yield { type: 'point', message: 'Specify base point', keywords: ['Displacement', 'mOde'], defaultValue: 'Displacement' };
+      if (b.kind === 'keyword' && b.value === 'mOde') {
+        const k = yield { type: 'keyword', message: 'Enter a copy mode option', keywords: ['Single', 'Multiple'], defaultValue: single ? 'Single' : 'Multiple' };
+        if (k.kind === 'keyword') sv.COPYMODE = k.value === 'Single' ? 1 : 0;
+        continue;
+      }
+      if (b.kind === 'string' || (b.kind === 'keyword' && b.value === 'Displacement')) {
+        const last = (sv._COPYDISP as Vec2 | undefined) ?? { x: 0, y: 0 };
+        const d = yield { type: 'point', message: 'Specify displacement', defaultValue: `${formatNumber(last.x)},${formatNumber(last.y)}` };
+        const v = isPoint(d) ? d.point : d.kind === 'string' ? last : null;
+        if (!v) return;
+        sv._COPYDISP = v;
+        copyAll(ctx, hs, translation(v.x, v.y));
+        return;
+      }
+      if (!isPoint(b)) return;
+      const base = b.point;
+      const marks: number[] = [];
+      for (;;) {
+        const s = yield { type: 'point', message: 'Specify second point', keywords: ['Array', 'Exit', 'Undo'], base, allowNone: true };
+        if (s.kind === 'none' || (s.kind === 'keyword' && s.value === 'Exit')) return;
+        if (s.kind === 'keyword' && s.value === 'Undo') { if (marks.length) ctx.doc.undo.revertTo(marks.pop()!); else ctx.print('Nothing to undo.'); continue; }
+        const mark = ctx.doc.undo.openOpCount;
+        if (s.kind === 'keyword') {
+          // Array: n items in a row along the displacement (Fit spreads them over it).
+          const n = yield { type: 'integer', message: 'Enter number of items to array', defaultValue: (sv._COPYARR as number | undefined) ?? 3 };
+          if (n.kind !== 'number' || n.value < 2) { ctx.print('Requires an integer of 2 or more.'); continue; }
+          sv._COPYARR = n.value;
+          let fit = false;
+          let t = yield { type: 'point', message: 'Specify second point', keywords: ['Fit'], base };
+          if (t.kind === 'keyword') { fit = true; t = yield { type: 'point', message: 'Specify second point', base }; }
+          if (!isPoint(t)) return;
+          const dx = t.point.x - base.x, dy = t.point.y - base.y;
+          const step = fit ? 1 / (n.value - 1) : 1;
+          ctx.doc.batch(() => { for (let k = 1; k < n.value; k++) copyAll(ctx, hs, translation(dx * k * step, dy * k * step)); });
+        } else if (isPoint(s)) copyAll(ctx, hs, translation(s.point.x - base.x, s.point.y - base.y));
+        else return;
+        marks.push(mark);
+        if (single) return;
+      }
     }
   },
 };
@@ -534,35 +744,92 @@ const EXTEND: CommandDefinition = {
   },
 };
 
+/** Round one straight-straight polyline corner (null when the segments are too short or collinear). */
+const filletCorner = (r: number) => (prev: Vec2, at: Vec2, next: Vec2): PolylineVertex[] | null => {
+  const u1 = { x: prev.x - at.x, y: prev.y - at.y }, u2 = { x: next.x - at.x, y: next.y - at.y };
+  const l1 = Math.hypot(u1.x, u1.y), l2 = Math.hypot(u2.x, u2.y);
+  if (l1 < 1e-12 || l2 < 1e-12) return null;
+  const cos = Math.max(-1, Math.min(1, (u1.x * u2.x + u1.y * u2.y) / (l1 * l2)));
+  const half = Math.acos(cos) / 2;
+  if (half < 1e-9 || half > Math.PI / 2 - 1e-9) return null;
+  const t = r / Math.tan(half);
+  if (t > l1 + 1e-9 || t > l2 + 1e-9) return null;
+  const turn = (at.x - prev.x) * (next.y - at.y) - (at.y - prev.y) * (next.x - at.x);
+  const sweep = Math.PI - 2 * half;
+  return [
+    { x: at.x + (u1.x / l1) * t, y: at.y + (u1.y / l1) * t, bulge: Math.sign(turn) * Math.tan(sweep / 4) },
+    { x: at.x + (u2.x / l2) * t, y: at.y + (u2.y / l2) * t, bulge: 0 },
+  ];
+};
+
 const FILLET: CommandDefinition = {
   name: 'FILLET',
   *run(ctx) {
+    const sv = ctx.doc.sysvars;
+    let multiple = false;
+    const marks: number[] = [];
     for (;;) {
-      ctx.print(`Current settings: Mode = TRIM, Radius = ${formatNumber(ctx.doc.sysvars.FILLETRAD)}`);
-      const a = yield { type: 'entity', message: 'Select first object', keywords: ['Undo', 'Polyline', 'Radius', 'Trim', 'Multiple'] };
-      if (a.kind === 'keyword' && a.value === 'Radius') {
-        const r = yield* getDistance('Specify fillet radius', undefined, ctx.doc.sysvars.FILLETRAD);
-        if (r === null) return;
-        ctx.doc.setSysVar('FILLETRAD', r);
+      const trim = (sv.TRIMMODE ?? 1) !== 0;
+      ctx.print(`Current settings: Mode = ${trim ? 'TRIM' : 'NOTRIM'}, Radius = ${formatNumber(sv.FILLETRAD)}`);
+      const before = ctx.doc.undo.openOpCount;
+      const a = yield { type: 'entity', message: 'Select first object', keywords: ['Undo', 'Polyline', 'Radius', 'Trim', 'Multiple'], allowNone: true };
+      if (a.kind === 'keyword') {
+        switch (a.value) {
+          case 'Radius': {
+            const r = yield* getDistance('Specify fillet radius', undefined, sv.FILLETRAD);
+            if (r === null) return;
+            ctx.doc.setSysVar('FILLETRAD', r);
+            continue;
+          }
+          case 'Trim': {
+            const k = yield { type: 'keyword', message: 'Enter Trim mode option', keywords: ['Trim', 'No trim'], defaultValue: trim ? 'Trim' : 'No trim' };
+            if (k.kind === 'keyword') ctx.doc.setSysVar('TRIMMODE', k.value === 'Trim' ? 1 : 0);
+            continue;
+          }
+          case 'Multiple': multiple = true; continue;
+          case 'Undo': if (marks.length) ctx.doc.undo.revertTo(marks.pop()!); else ctx.print('Nothing to undo.'); continue;
+          case 'Polyline': {
+            const p = yield { type: 'entity', message: 'Select 2D polyline' };
+            if (p.kind !== 'entity') return;
+            const pl = ctx.doc.require(p.handle);
+            if (pl.type !== 'LWPOLYLINE') { ctx.print('Object selected is not a polyline.'); continue; }
+            if (!(sv.FILLETRAD > 0)) { ctx.print('Set a fillet radius first (Radius option).'); continue; }
+            let skipped = 0;
+            const corner = filletCorner(sv.FILLETRAD);
+            const res = cornerPolyline(pl.vertices, pl.closed, (prev, at, next) => { const r = corner(prev, at, next); if (!r) skipped++; return r; });
+            ctx.doc.modifyEntity(pl.handle, (e) => ({ ...e, vertices: res.vertices }) as CadEntity);
+            marks.push(before);
+            ctx.print(`${res.count} line${res.count === 1 ? ' was' : 's were'} filleted${skipped ? `, ${skipped} ${skipped === 1 ? 'was' : 'were'} too short` : ''}`);
+            if (!multiple) return;
+            continue;
+          }
+        }
         continue;
       }
       if (a.kind !== 'entity') return;
       const b = yield { type: 'entity', message: 'Select second object or shift-select to apply corner' };
       if (b.kind !== 'entity') return;
       const l1 = ctx.doc.get(a.handle), l2 = ctx.doc.get(b.handle);
-      if (l1?.type !== 'LINE' || l2?.type !== 'LINE' || l1.handle === l2.handle) { ctx.print('Fillet currently supports two different lines.'); return; }
+      if (l1?.type !== 'LINE' || l2?.type !== 'LINE' || l1.handle === l2.handle) {
+        ctx.print('Fillet joins two lines (use the Polyline option for polyline corners).');
+        if (multiple) continue;
+        return;
+      }
       try {
         const res = filletLines(l1, a.point, l2, b.point, ctx.doc.sysvars.FILLETRAD);
         ctx.doc.batch(() => {
-          ctx.doc.modifyEntity(l1.handle, () => res.line1);
-          ctx.doc.modifyEntity(l2.handle, () => res.line2);
+          if (trim) {
+            ctx.doc.modifyEntity(l1.handle, () => res.line1);
+            ctx.doc.modifyEntity(l2.handle, () => res.line2);
+          }
           if (res.arc) ctx.doc.addEntity(res.arc as EntityGeometry, res.arc);
         });
+        marks.push(before);
       } catch (e) {
-        if (e instanceof FilletError) { ctx.print(e.message); return; }
+        if (e instanceof FilletError) { ctx.print(e.message); if (multiple) continue; return; }
         throw e;
       }
-      return;
+      if (!multiple) return;
     }
   },
 };
@@ -668,8 +935,68 @@ const ID: CommandDefinition = {
 const ZOOM: CommandDefinition = {
   name: 'ZOOM', noUndo: true, transparent: true,
   *run(ctx) {
-    const r = yield { type: 'keyword', message: 'Specify corner of window, enter a scale factor (nX or nXP)', keywords: ['All', 'Center', 'Dynamic', 'Extents', 'Previous', 'Scale', 'Window', 'Object'], defaultValue: 'real time', allowNone: true };
-    ctx.host.view?.({ type: 'zoom', mode: r.kind === 'keyword' ? r.value : 'Realtime' });
+    const view = (mode: string, args?: unknown) => ctx.host.view?.({ type: 'zoom', mode, ...(args !== undefined && { args }) });
+    /** "2x" (relative to the current view), "2xp" (paper scale, treated as relative), "2" (relative to the drawing). */
+    const scaleText = (t: string): boolean => {
+      const m = /^\s*([0-9]*\.?[0-9]+)\s*(xp|x)?\s*$/i.exec(t);
+      if (!m || !(Number(m[1]) > 0)) return false;
+      view(m[2] ? 'Scale' : 'ScaleExtents', { factor: Number(m[1]) });
+      return true;
+    };
+    function* windowFrom(a: Vec2): Generator<PromptRequest, void, PromptResult> {
+      const b = yield { type: 'point', message: 'Specify opposite corner', base: a };
+      if (isPoint(b)) view('Window', { a, b: b.point });
+    }
+    const r = yield {
+      type: 'point', message: 'Specify corner of window, enter a scale factor (nX or nXP),',
+      keywords: ['All', 'Center', 'Dynamic', 'Extents', 'Previous', 'Scale', 'Window', 'Object'], defaultValue: 'real time', allowNone: true, acceptText: true,
+    };
+    if (isPoint(r)) { yield* windowFrom(r.point); return; }
+    if (r.kind === 'string') {
+      if (r.value === 'real time') { view('Realtime'); return; }
+      if (!scaleText(r.value)) ctx.print('Requires a point, a scale factor (nX or nXP) or an option keyword.');
+      return;
+    }
+    if (r.kind !== 'keyword') { view('Realtime'); return; }
+    switch (r.value) {
+      case 'Window': {
+        const a = yield { type: 'point', message: 'Specify first corner' };
+        if (isPoint(a)) yield* windowFrom(a.point);
+        return;
+      }
+      case 'Center': {
+        const c = yield { type: 'point', message: 'Specify center point' };
+        if (!isPoint(c)) return;
+        const h = yield { type: 'string', message: 'Enter magnification (nX) or height' };
+        if (h.kind !== 'string') return;
+        const m = /^\s*([0-9]*\.?[0-9]+)\s*(xp|x)?\s*$/i.exec(h.value);
+        if (!m || !(Number(m[1]) > 0)) { view('Center', { center: c.point }); return; }
+        view('Center', m[2] ? { center: c.point, factor: Number(m[1]) } : { center: c.point, height: Number(m[1]) });
+        return;
+      }
+      case 'Scale': {
+        const s = yield { type: 'string', message: 'Enter a scale factor (nX or nXP)' };
+        if (s.kind === 'string' && !scaleText(s.value)) ctx.print('Requires a positive scale factor.');
+        return;
+      }
+      case 'Object': {
+        const hs = yield* selectObjects(ctx);
+        if (!hs.length) return;
+        const b = hs.map((h) => entityBBox(ctx.doc.require(h))).reduce((acc, x) => ({
+          minX: Math.min(acc.minX, x.minX), minY: Math.min(acc.minY, x.minY), maxX: Math.max(acc.maxX, x.maxX), maxY: Math.max(acc.maxY, x.maxY),
+        }));
+        // A margin so the objects don't touch the edges.
+        const mx = (b.maxX - b.minX) * 0.05 || 1, my = (b.maxY - b.minY) * 0.05 || 1;
+        view('Window', { a: { x: b.minX - mx, y: b.minY - my }, b: { x: b.maxX + mx, y: b.maxY + my } });
+        return;
+      }
+      case 'Dynamic':
+        ctx.print('Dynamic zoom: use the mouse wheel to zoom and the middle button to pan.');
+        view('Realtime');
+        return;
+      default:
+        view(r.value);
+    }
   },
 };
 const PAN: CommandDefinition = { name: 'PAN', noUndo: true, transparent: true, *run(ctx) { ctx.host.view?.({ type: 'pan' }); } };

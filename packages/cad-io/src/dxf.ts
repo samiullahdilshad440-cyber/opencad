@@ -1,5 +1,5 @@
 import {
-  defaultLayer, LINETYPES, linetypePattern, normAngle, rgbToAci, solidWorldMesh, toPrims,
+  defaultLayer, hatchRings, hatchSegments, leafEntities, LINETYPES, linetypePattern, normAngle, patternUnit, rgbToAci, solidWorldMesh, toPrims,
   type CadEntity, type Color, type DocumentSnapshot, type EntityBase, type Layer, type PolylineVertex,
 } from '@opencad/cad-core';
 
@@ -215,6 +215,8 @@ export const readDxf = (text: string, opts: ReadOptions = {}): DxfReadResult => 
           if (c === 10) { cur = { x: sx * Number(v), y: 0, bulge: 0 }; verts.push(cur); }
           else if (c === 20 && cur) cur.y = Number(v);
           else if (c === 42 && cur) cur.bulge = sx * Number(v);
+          else if (c === 40 && cur && Number(v) > 0) cur.startWidth = Number(v);
+          else if (c === 41 && cur && Number(v) > 0) cur.endWidth = Number(v);
         }
         if (xs >= 2 && verts.every((v) => fin(v.x, v.y, v.bulge))) {
           push({ ...base(r), type: 'LWPOLYLINE', vertices: verts, closed: (r.num(70) & 1) !== 0, constantWidth: Math.max(0, r.num(43)) });
@@ -227,7 +229,8 @@ export const readDxf = (text: string, opts: ReadOptions = {}): DxfReadResult => 
         while (i + 1 < ents.length && ents[i + 1]!.type === 'VERTEX') {
           const v = ents[++i]!;
           if (v.num(70) & 16) continue; // spline frame control point
-          verts.push({ x: sx * v.num(10), y: v.num(20), bulge: sx * v.num(42) });
+          const w0 = v.num(40), w1 = v.num(41);
+          verts.push({ x: sx * v.num(10), y: v.num(20), bulge: sx * v.num(42), ...((w0 > 0 || w1 > 0) && { startWidth: Math.max(0, w0), endWidth: Math.max(0, w1) }) });
         }
         if (ents[i + 1]?.type === 'SEQEND') i++;
         if (flags & (16 | 64)) { skip('polyface/polygon meshes'); break; }
@@ -294,7 +297,7 @@ export const writeDxf = (snap: DocumentSnapshot): WriteResult => {
   const out: string[] = [];
   const g = (code: number, value: string | number) => { out.push(String(code), typeof value === 'number' ? (Number.isInteger(value) && code >= 60 && code < 100 ? String(value) : num(value)) : value); };
   const warnings: string[] = [];
-  let infinite = 0, solids = 0;
+  let infinite = 0, solids = 0, hatches = 0, inserts = 0;
 
   const usedLt = new Set<string>(['CONTINUOUS']);
   for (const l of snap.layers) usedLt.add(l.linetype.toUpperCase());
@@ -313,7 +316,9 @@ export const writeDxf = (snap: DocumentSnapshot): WriteResult => {
     return save;
   };
 
-  for (const e of snap.entities) {
+  // R12 export writes block references as their (exploded) contents.
+  const flatEntities = snap.entities.flatMap((e) => (e.type === 'INSERT' ? (inserts++, leafEntities(e)) : [e]));
+  for (const e of flatEntities) {
     if ((e.space ?? 'model') !== 'model') continue;
     switch (e.type) {
       case 'LINE': e0('LINE', e); g(10, e.start.x); g(20, e.start.y); g(30, 0); g(11, e.end.x); g(21, e.end.y); g(31, 0); ext(e.start.x, e.start.y); ext(e.end.x, e.end.y); break;
@@ -324,7 +329,11 @@ export const writeDxf = (snap: DocumentSnapshot): WriteResult => {
       case 'LWPOLYLINE': {
         e0('POLYLINE', e); g(66, 1); g(10, 0); g(20, 0); g(30, 0); g(70, e.closed ? 1 : 0);
         if (e.constantWidth > 0) { g(40, e.constantWidth); g(41, e.constantWidth); }
-        for (const v of e.vertices) { g(0, 'VERTEX'); g(8, dxfName(e.layer)); g(10, v.x); g(20, v.y); g(30, 0); if (v.bulge) g(42, v.bulge); ext(v.x, v.y); }
+        for (const v of e.vertices) {
+          g(0, 'VERTEX'); g(8, dxfName(e.layer)); g(10, v.x); g(20, v.y); g(30, 0);
+          if (v.startWidth !== undefined || v.endWidth !== undefined) { g(40, v.startWidth ?? 0); g(41, v.endWidth ?? 0); }
+          if (v.bulge) g(42, v.bulge); ext(v.x, v.y);
+        }
         g(0, 'SEQEND'); g(8, dxfName(e.layer));
         break;
       }
@@ -350,8 +359,22 @@ export const writeDxf = (snap: DocumentSnapshot): WriteResult => {
         break;
       }
       case 'RAY': case 'XLINE': infinite++; break;
+      case 'HATCH': {
+        // R12 has no HATCH entity: write the boundary loops, plus the pattern lines for non-solid hatches.
+        const segs = e.pattern === 'SOLID' || e.gradient ? [] : hatchSegments(e, hatchRings(e), patternUnit(snap.sysvars.INSUNITS)) ?? [];
+        for (let i = 0; i < segs.length; i += 4) { e0('LINE', e); g(10, segs[i]!); g(20, segs[i + 1]!); g(30, 0); g(11, segs[i + 2]!); g(21, segs[i + 3]!); g(31, 0); ext(segs[i]!, segs[i + 1]!); }
+        for (const l of e.loops) {
+          e0('POLYLINE', e); g(66, 1); g(10, 0); g(20, 0); g(30, 0); g(70, 1);
+          for (const v of l) { g(0, 'VERTEX'); g(8, dxfName(e.layer)); g(10, v.x); g(20, v.y); g(30, 0); if (v.bulge) g(42, v.bulge); ext(v.x, v.y); }
+          g(0, 'SEQEND'); g(8, dxfName(e.layer));
+        }
+        hatches++;
+        break;
+      }
     }
   }
+  if (inserts) warnings.push(`${inserts} × block references were exported as their individual objects.`);
+  if (hatches) warnings.push(`${hatches} × hatches were exported as boundary polylines plus pattern lines (R12 DXF has no HATCH entity).`);
   if (solids) warnings.push(`${solids} × 3D solids were exported as edge lines (R12 DXF cannot store solids).`);
   if (infinite) warnings.push(`${infinite} × rays/construction lines were skipped (not part of R12 DXF).`);
   const body = out.splice(0);

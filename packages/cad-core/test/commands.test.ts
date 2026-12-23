@@ -64,8 +64,9 @@ describe('LINE', () => {
     const { engine, type } = session();
     type('FOO');
     expect(engine.history.at(-1)).toMatch(/Unknown command "FOO"/);
-    type('H');
-    expect(engine.history.at(-1)).toMatch(/HATCH is not available yet/);
+    engine.aliases.registerCommand('ZZFUTURE'); // known name without an implementation
+    type('ZZFUTURE');
+    expect(engine.history.at(-1)).toMatch(/ZZFUTURE is not available yet/);
   });
 });
 

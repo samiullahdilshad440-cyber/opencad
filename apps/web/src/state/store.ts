@@ -1,8 +1,9 @@
 import {
-  ANNOTATE_COMMANDS, BUILTIN_COMMANDS, CadDocument, CommandEngine, SOLID_COMMANDS, type CommandDefinition, type CommandHost, type DocumentSnapshot, type EngineState, type Handle,
+  ALL_COMMANDS, CadDocument, CommandEngine, type CommandDefinition, type CommandHost, type DocumentSnapshot, type EngineState, type Handle,
   type VisualStyleName,
 } from '@opencad/cad-core';
 import { create } from 'zustand';
+import { applyPrefs, isPrefVar, savePref } from './prefs';
 
 /**
  * UI state only. Drawing geometry lives in CadDocument (outside React); the
@@ -42,6 +43,8 @@ export interface UiState {
   perspective: boolean;
   showViewCube: boolean;
   showNavBar: boolean;
+  /** Open settings dialog page ("drafting:osnap", "linetype", "dimstyle"…), or null. */
+  settingsPanel: string | null;
 
   setSelection(h: Handle[]): void;
   toggle(k: keyof Toggles): void;
@@ -55,7 +58,8 @@ export interface UiState {
 export const host: CommandHost = {
   openPanel(name) {
     if (name === 'layers') useUi.getState().set('showLayers', true);
-    if (name === 'properties') useUi.getState().set('showProperties', true);
+    else if (name === 'properties') useUi.getState().set('showProperties', true);
+    else useUi.getState().set('settingsPanel', name);
   },
 };
 
@@ -80,9 +84,9 @@ export const registerUiCommands = (...defs: CommandDefinition[]) => {
 };
 
 const createEngine = (doc: CadDocument) => {
-  const engine = new CommandEngine(doc, host).register(...BUILTIN_COMMANDS, ...SOLID_COMMANDS, ...ANNOTATE_COMMANDS);
+  const engine = new CommandEngine(doc, host).register(...ALL_COMMANDS);
   // LAYER without dash opens the palette; -LAYER keeps the command-line version.
-  const builtinLayer = BUILTIN_COMMANDS.find((c) => c.name === 'LAYER')!;
+  const builtinLayer = ALL_COMMANDS.find((c) => c.name === 'LAYER')!;
   engine.register({
     ...builtinLayer,
     *run(ctx, opts) {
@@ -113,6 +117,7 @@ const bind = (doc: CadDocument, engine: CommandEngine) => {
     const s = useUi.getState();
     const sel = s.selection.filter((h) => doc.entities.has(h));
     const sysvarChanged = ops.some((o) => o.op === 'sysvar.set');
+    for (const o of ops) if (o.op === 'sysvar.set' && isPrefVar(o.name)) savePref(o.name, o.after);
     useUi.setState({
       docVersion: s.docVersion + 1,
       dirty: s.dirty || ops.some((o) => o.op !== 'sysvar.set'),
@@ -130,6 +135,7 @@ const bind = (doc: CadDocument, engine: CommandEngine) => {
 };
 
 const fresh = (doc = new CadDocument()) => {
+  applyPrefs(doc);
   const engine = createEngine(doc);
   bind(doc, engine);
   return { doc, engine };
@@ -158,6 +164,7 @@ export const useUi = create<UiState>((set, get) => ({
   perspective: false,
   showViewCube: true,
   showNavBar: true,
+  settingsPanel: null,
 
   setSelection(h) {
     get().engine.selection = h;

@@ -167,3 +167,52 @@ void main() {
   fragColor = vec4(rgb, a * mix(1.0, vColor.a, uUseAlpha));
 }
 `;
+
+/** Filled areas (solid/gradient hatches, wide polylines). Colours mix by gradient kind in the fragment shader. */
+export const FILL_VERTEX = /* glsl */ `
+precision highp float;
+uniform mat4 modelViewMatrix;
+uniform mat4 projectionMatrix;
+in vec3 position;
+in vec4 aGrad;                 // kind, u (0..1 along), p (-1..1 across), 0
+in vec4 aColor1;               // normalized u8
+in vec4 aColor2;               // rgb + flags (in .a, 0..255)
+out vec4 vC1;
+out vec3 vC2;
+out vec2 vUp;
+flat out int vKind;
+flat out int vFlags;
+void main() {
+  gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+  vC1 = aColor1; vC2 = aColor2.rgb;
+  vUp = aGrad.yz;
+  vKind = int(aGrad.x + 0.5);
+  vFlags = int(aColor2.a * 255.0 + 0.5);
+}
+`;
+
+export const FILL_FRAGMENT = /* glsl */ `
+precision highp float;
+uniform float uInvert7;
+uniform float uUseAlpha;
+uniform float uAlpha;
+in vec4 vC1;
+in vec3 vC2;
+in vec2 vUp;
+flat in int vKind;
+flat in int vFlags;
+out vec4 fragColor;
+void main() {
+  vec3 c1 = (uInvert7 > 0.5 && (vFlags & 1) != 0) ? vec3(0.0) : vC1.rgb;
+  vec3 c2 = (uInvert7 > 0.5 && (vFlags & 2) != 0) ? vec3(0.0) : vC2;
+  float u = clamp(vUp.x, 0.0, 1.0), p = vUp.y, t = 0.0;
+  if (vKind == 1) t = u;
+  else if (vKind == 2) t = 1.0 - abs(2.0 * u - 1.0);
+  else if (vKind == 3) t = abs(2.0 * u - 1.0);
+  else if (vKind == 4) t = 1.0 - clamp(length(vec2(2.0 * u - 1.0, p)), 0.0, 1.0);
+  else if (vKind == 5) t = clamp(length(vec2(2.0 * u - 1.0, p)), 0.0, 1.0);
+  else if (vKind == 6) t = 1.0 - clamp(length(vec2(u, p)), 0.0, 1.0);
+  else if (vKind == 7) t = 1.0 - (1.0 - u) * (1.0 - u);
+  fragColor = vec4(mix(c1, c2, t), mix(1.0, vC1.a, uUseAlpha) * uAlpha);
+}
+`;

@@ -20,7 +20,9 @@ export type SolidShape =
   | { kind: 'PYRAMID'; sides: number; radius: number; topRadius: number; height: number; rotation: number }
   | { kind: 'TORUS'; radius: number; tubeRadius: number }
   /** EXTRUDE of a closed planar profile (local XY, any simple polygon, either winding). */
-  | { kind: 'PRISM'; profile: { x: number; y: number }[]; height: number };
+  | { kind: 'PRISM'; profile: { x: number; y: number }[]; height: number }
+  /** Free-form closed triangle mesh (REVOLVE, LOFT, SWEEP, PRESSPULL with holes, UNION/SUBTRACT/INTERSECT results). */
+  | { kind: 'MESH'; positions: number[]; normals: number[]; indices: number[]; edges: number[][] };
 
 export interface SolidMesh {
   /** xyz triples. */
@@ -234,6 +236,7 @@ export const solidMesh = (shape: SolidShape, opts: MeshOptions = {}): SolidMesh 
   const iso = Math.max(0, Math.round(opts.isolines ?? 4));
   const b = new Builder();
   switch (shape.kind) {
+    case 'MESH': return { positions: shape.positions, normals: shape.normals, indices: shape.indices, edges: shape.edges };
     case 'PRISM': prism(b, shape.profile, shape.height); break;
     case 'BOX': {
       const { length: l, width: w, height: h } = shape;
@@ -358,5 +361,6 @@ export const shapeVolume = (s: SolidShape): number => {
     }
     case 'TORUS': return 2 * Math.PI ** 2 * s.radius * s.tubeRadius ** 2;
     case 'PRISM': return Math.abs(polygonArea(s.profile) * s.height);
+    case 'MESH': return Math.abs(meshVolume({ positions: s.positions, normals: s.normals, indices: s.indices, edges: [] }));
   }
 };

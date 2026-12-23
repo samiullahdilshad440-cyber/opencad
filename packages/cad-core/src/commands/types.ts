@@ -17,6 +17,8 @@ interface PromptBase {
   defaultValue?: string | number;
   /** Enter with no default ends this prompt with {kind:'none'} instead of re-prompting. */
   allowNone?: boolean;
+  /** Point prompts: text that isn't a point or keyword comes back as {kind:'string'} (ZOOM's "2x"). */
+  acceptText?: boolean;
 }
 
 export type PromptRequest =

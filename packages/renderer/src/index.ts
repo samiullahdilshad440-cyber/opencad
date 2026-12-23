@@ -9,6 +9,7 @@ export * from './view3';
 export * from './colors';
 export * from './linetypes';
 export * from './tessellate';
+export * from './fill';
 export { CadRenderer, segHitsRect, type FrameParams, type Rect } from './CadRenderer';
 export { decodeText } from './text';
 

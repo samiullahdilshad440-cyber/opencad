@@ -67,6 +67,12 @@ export const conflictOf = (doc: CadDocument, op: DocOp): string | null => {
     }
     case 'sysvar.set':
       return null; // last writer wins
+    case 'block.set': {
+      const cur = doc.getBlock(op.name) ?? null;
+      if (!deepEqual(cur, op.before)) return `block "${op.name}" was changed by someone else`;
+      if (!op.after) for (const e of doc.entities.values()) if (e.type === 'INSERT' && e.block.toUpperCase() === op.name.toUpperCase()) return `block "${op.name}" is in use again`;
+      return null;
+    }
   }
 };
 
@@ -116,6 +122,11 @@ export const diffToSnapshot = (doc: CadDocument, target: DocumentSnapshot, { sys
   const ops: DocOp[] = [];
   const targetLayers = new Map(target.layers.map((l) => [l.name, l]));
   const targetEntities = new Map(target.entities.map((e) => [e.handle, e]));
+  const targetBlocks = new Map((target.blocks ?? []).map((b) => [b.name.toUpperCase(), b]));
+  for (const b of targetBlocks.values()) {
+    const cur = doc.getBlock(b.name) ?? null;
+    if (!deepEqual(cur, b)) ops.push({ op: 'block.set', name: b.name, before: cur, after: b });
+  }
   for (const l of target.layers) {
     const cur = doc.layers.get(l.name);
     if (!cur) ops.push({ op: 'layer.create', layer: l });
@@ -128,6 +139,7 @@ export const diffToSnapshot = (doc: CadDocument, target: DocumentSnapshot, { sys
     else if (!deepEqual(cur, e)) ops.push({ op: 'entity.modify', before: cur, after: e });
   }
   for (const l of doc.layers.values()) if (!targetLayers.has(l.name)) ops.push({ op: 'layer.delete', layer: l });
+  for (const [k, b] of doc.blocks) if (!targetBlocks.has(k)) ops.push({ op: 'block.set', name: b.name, before: b, after: null });
   for (const name of sysvars) {
     if (name in target.sysvars && !deepEqual(doc.sysvars[name], target.sysvars[name])) {
       ops.push({ op: 'sysvar.set', name, before: doc.sysvars[name], after: target.sysvars[name] });

@@ -31,9 +31,12 @@ export const installKeyboard = () => {
         o: () => { if (confirmDiscard()) openDrawing(); },
         n: () => { if (confirmDiscard()) s.newDrawing(); },
         '1': () => s.set('showProperties', !s.showProperties),
+        c: () => { if (!isTextField(e.target) && s.selection.length) runCommand('COPYCLIP'); },
+        x: () => { if (!isTextField(e.target) && s.selection.length) runCommand('CUTCLIP'); },
+        v: () => { if (!isTextField(e.target)) runCommand('PASTECLIP'); },
         a: () => { if (!isTextField(e.target)) s.setSelection([...s.doc.entities.values()].filter((x) => s.doc.isSelectable(x)).map((x) => x.handle)); },
       };
-      if (map[k] && !(k === 'a' && isTextField(e.target))) { e.preventDefault(); map[k](); }
+      if (map[k] && !('acxv'.includes(k) && isTextField(e.target))) { e.preventDefault(); map[k](); }
       return;
     }
 

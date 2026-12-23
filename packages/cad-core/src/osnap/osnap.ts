@@ -108,7 +108,7 @@ export const collectOsnaps = (doc: CadDocument, q: OsnapQuery): SnapCandidate[] 
     const h = e.handle;
 
     if (has(modes, OsnapMode.NOD) && e.type === 'POINT') push(e.position, 'NOD', h);
-    if (has(modes, OsnapMode.INS) && e.type === 'TEXT') push(e.position, 'INS', h);
+    if (has(modes, OsnapMode.INS) && (e.type === 'TEXT' || e.type === 'INSERT')) push(e.position, 'INS', h);
 
     if (has(modes, OsnapMode.END)) {
       if (e.type === 'LWPOLYLINE') for (const v of e.vertices) push(v, 'END', h);

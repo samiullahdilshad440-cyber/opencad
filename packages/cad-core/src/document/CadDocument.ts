@@ -1,6 +1,6 @@
 import { entityBBox } from '../entities/geometry';
 import {
-  defaultLayer, defaultProps, type CadEntity, type EntityGeometry, type EntityProps, type Handle, type Layer,
+  defaultLayer, defaultProps, type BlockDef, type CadEntity, type EntityGeometry, type EntityProps, type Handle, type Layer,
 } from '../entities/types';
 import type { BBox } from '../math/bbox';
 import { SpatialIndex } from '../spatial/SpatialIndex';
@@ -78,6 +78,8 @@ export type DocListener = (ops: readonly DocOp[]) => void;
 export class CadDocument {
   readonly entities = new Map<Handle, CadEntity>();
   readonly layers = new Map<string, Layer>();
+  /** Block table, keyed by upper-case name (names are case-insensitive, like AutoCAD's). */
+  readonly blocks = new Map<string, BlockDef>();
   readonly index = new SpatialIndex();
   readonly sysvars: SysVars = defaultSysVars();
   readonly undo: UndoStack;
@@ -144,6 +146,9 @@ export class CadDocument {
         this.layers.set(l.name, l);
         break;
       }
+      case 'block.set':
+        if (op.after) this.blocks.set(op.name.toUpperCase(), op.after); else this.blocks.delete(op.name.toUpperCase());
+        break;
       case 'layer.delete':
         this.layers.delete(op.layer.name);
         break;
@@ -264,6 +269,21 @@ export class CadDocument {
     return after;
   }
 
+  getBlock(name: string): BlockDef | undefined { return this.blocks.get(name.toUpperCase()); }
+
+  /** Create or redefine a block (recorded for undo and shared with collaborators). */
+  setBlock(def: BlockDef): void {
+    if (!/^[^<>/\\":;?*|,=`]{1,255}$/.test(def.name)) throw new Error(`Invalid block name "${def.name}"`);
+    this.exec({ op: 'block.set', name: def.name, before: this.getBlock(def.name) ?? null, after: def });
+  }
+
+  deleteBlock(name: string): void {
+    const before = this.getBlock(name);
+    if (!before) throw new Error(`Unknown block "${name}"`);
+    for (const e of this.entities.values()) if (e.type === 'INSERT' && e.block.toUpperCase() === name.toUpperCase()) throw new Error(`Block "${name}" is in use`);
+    this.exec({ op: 'block.set', name: before.name, before, after: null });
+  }
+
   deleteLayer(name: string): void {
     const layer = this.layers.get(name);
     if (!layer) throw new Error(`Unknown layer "${name}"`);
@@ -316,6 +336,7 @@ export class CadDocument {
       sysvars: { ...this.sysvars },
       layers: [...this.layers.values()],
       entities: [...this.entities.values()],
+      ...(this.blocks.size ? { blocks: [...this.blocks.values()] } : {}),
     };
   }
 
@@ -324,6 +345,7 @@ export class CadDocument {
     Object.assign(doc.sysvars, snap.sysvars);
     doc.layers.clear();
     for (const l of snap.layers) doc.layers.set(l.name, l);
+    for (const b of snap.blocks ?? []) doc.blocks.set(b.name.toUpperCase(), b);
     for (const e of snap.entities) {
       doc.entities.set(e.handle, e);
       doc.bumpHandle(e.handle);
@@ -346,4 +368,6 @@ export interface DocumentSnapshot {
   sysvars: Partial<SysVars>;
   layers: Layer[];
   entities: CadEntity[];
+  /** Block table (absent when the drawing has no blocks). */
+  blocks?: BlockDef[];
 }

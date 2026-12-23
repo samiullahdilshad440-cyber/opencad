@@ -1,5 +1,7 @@
+import { blockFromEntities, defineBlock, type DocumentSnapshot } from '@opencad/cad-core';
 import { readDxf, writeDxf, writePdf, writeSvg, type PaperSize } from '@opencad/cad-io';
-import { useUi } from '../state/store';
+import { DocumentSnapshotSchema } from '@opencad/protocol';
+import { runCommand, useUi } from '../state/store';
 
 /**
  * In-browser import/export (no server needed, works offline). The same
@@ -55,3 +57,35 @@ export const pickFile = (accept: string): Promise<File | null> =>
     input.onchange = () => resolve(input.files?.[0] ?? null);
     input.click();
   });
+
+/**
+ * XREF / XATTACH: bring another drawing (.ocad or .dxf) in as a block named
+ * after the file, then place it with INSERT. The browser can't watch the
+ * file for changes, so the reference is bound: re-attach to refresh it.
+ */
+export const attachDrawing = async (file: File) => {
+  const { engine, doc } = useUi.getState();
+  if (file.size > MAX_LOCAL_DXF) { engine.print('XREF: file is larger than 100 MB.'); return; }
+  let snap: DocumentSnapshot;
+  try {
+    if (/\.dxf$/i.test(file.name)) snap = readDxf(await file.text()).snapshot;
+    else {
+      const parsed = DocumentSnapshotSchema.safeParse(JSON.parse(await file.text()));
+      if (!parsed.success) { engine.print(`XREF: ${file.name} is not a valid OpenCAD drawing.`); return; }
+      snap = parsed.data as DocumentSnapshot;
+    }
+  } catch (e) {
+    engine.print(`XREF: could not read ${file.name} (${e instanceof Error ? e.message : String(e)}).`);
+    return;
+  }
+  const name = file.name.replace(/\.(ocad|dxf|json)$/i, '').replace(/[<>/\\":;?*|,=`]/g, '_').slice(0, 255) || 'XREF';
+  doc.batch(() => {
+    // Blocks the attached drawing uses come along (existing names are kept as they are).
+    for (const b of snap.blocks ?? []) if (!doc.getBlock(b.name)) doc.setBlock(b);
+    for (const l of snap.layers) if (!doc.layers.has(l.name)) doc.addLayer(l.name, l);
+    defineBlock(doc, blockFromEntities(name, snap.entities, `Attached from ${file.name}`));
+  });
+  engine.print(`XREF: attached "${file.name}" as block "${name}" (${snap.entities.length} objects). Specify where to place it.`);
+  runCommand('-INSERT');
+  engine.submitText(name);
+};

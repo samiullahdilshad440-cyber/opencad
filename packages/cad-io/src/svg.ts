@@ -30,7 +30,7 @@ export const writeSvg = (snap: DocumentSnapshot, opts: PlotOptions & { title?: s
     '<g fill="none" stroke-linecap="round" stroke-linejoin="round">',
   ];
   for (const it of plot.items) {
-    if (it.kind === 'path') {
+    if (it.kind === 'path' || it.kind === 'fill') {
       let d = '';
       for (const c of it.cmds) {
         if (c.t === 'M' || c.t === 'L') d += `${c.t}${n(c.x)} ${n(-c.y)}`;
@@ -47,7 +47,7 @@ export const writeSvg = (snap: DocumentSnapshot, opts: PlotOptions & { title?: s
           }
         }
       }
-      out.push(`<path d="${d}" ${stroke(it)}/>`);
+      out.push(it.kind === 'fill' ? `<path d="${d}" fill="${hex(it.rgb)}" fill-rule="evenodd" stroke="none"/>` : `<path d="${d}" ${stroke(it)}/>`);
     } else if (it.kind === 'dot') {
       out.push(`<circle cx="${n(it.x)}" cy="${n(-it.y)}" r="${n(Math.max(it.weight, 0.25) * upm)}" fill="${hex(it.rgb)}" stroke="none"/>`);
     } else {

@@ -9,6 +9,8 @@ import { isWorldUcs, ucsFromSysvars, ucsToWorld, worldToUcs, type Ucs } from '..
 import { angleOf, dist, mid, type Vec2 } from '../math/vec';
 import type { SolidShape } from '../solids/mesh';
 import { formatNumber } from './coords';
+import { loftMesh } from '../solids/sweep';
+import { ttrCenter } from '../modify/tangent';
 import type {
   CommandContext, CommandDefinition, Keyword, PromptRequest, PromptResult, StandardView, VisualStyleName,
 } from './types';
@@ -31,12 +33,12 @@ const placement = (origin: Vec2, z: number, ucs: Ucs): Mat4 => {
 };
 
 /** New solids sit on the current ELEVATION (base z), like AutoCAD's ELEVATION sysvar for new objects. */
-const elevation = (ctx: CommandContext) => { const z = ctx.doc.sysvars.ELEVATION; return typeof z === 'number' && Number.isFinite(z) ? z : 0; };
+export const elevation = (ctx: CommandContext) => { const z = ctx.doc.sysvars.ELEVATION; return typeof z === 'number' && Number.isFinite(z) ? z : 0; };
 const addSolid = (ctx: CommandContext, shape: SolidShape, matrix: Mat4) =>
   ctx.doc.addEntity({ type: '3DSOLID', shape, matrix: mat4Multiply(mat4Translation(0, 0, elevation(ctx)), matrix) } as Omit<SolidEntity, keyof import('../entities/types').EntityBase>);
 
 /** Closed profile of an entity in WCS (bulges/arcs tessellated), or null when it can't be extruded. */
-const profileOf = (e: CadEntity): Vec2[] | { circle: Vec2; r: number } | null => {
+export const profileOf = (e: CadEntity): Vec2[] | { circle: Vec2; r: number } | null => {
   if (e.type === 'CIRCLE') return { circle: e.center, r: e.radius };
   if (e.type === 'ELLIPSE') {
     if (Math.abs(Math.abs(e.endParam - e.startParam) - Math.PI * 2) > 1e-9 && Math.abs(e.endParam - e.startParam) > 1e-9) return null;
@@ -113,7 +115,21 @@ function* twoPoint(): Gen<number | null> {
 }
 
 /** "Specify height or [2Point...]" — returns the height or null (cancel). */
+/** Set by heightInput when the height came from "Axis endpoint": the axis lies along this (horizontal) direction. */
+let axisDir: Vec2 | null = null;
+
+/**
+ * Placement for a primitive whose axis runs from `base` towards `dir` in the
+ * XY plane (CYLINDER/CONE/PYRAMID "Axis endpoint" picked in plan): local Z
+ * becomes the axis, local Y stays world Z.
+ */
+const axisPlacement = (base: Vec2, dir: Vec2): Mat4 => {
+  const l = Math.hypot(dir.x, dir.y), dx = dir.x / l, dy = dir.y / l;
+  return [-dy, dx, 0, 0, 0, 0, 1, 0, dx, dy, 0, 0, base.x, base.y, 0, 1];
+};
+
 function* heightInput(ctx: CommandContext, base: Vec2, extra: string[] = [], onKeyword?: (k: string) => Gen<boolean>): Gen<number | null> {
+  axisDir = null;
   for (;;) {
     const h = yield* distanceInput('Specify height', base, lastNum(ctx, '_HEIGHT'), ['2Point', ...extra]);
     if (h === null) return null;
@@ -124,14 +140,25 @@ function* heightInput(ctx: CommandContext, base: Vec2, extra: string[] = [], onK
       remember(ctx, '_HEIGHT', positive(d, 'Height'));
       return d;
     }
-    if (h === 'Axis endpoint') { ctx.print('Axis endpoint needs 3D point input, which is not available yet.'); continue; }
+    if (h === 'Axis endpoint') {
+      // Picked in plan, the axis endpoint lies in the XY plane: the solid lies on its side.
+      const p = yield { type: 'point', message: 'Specify axis endpoint', base };
+      if (!isPoint(p)) return null;
+      const d = dist(base, p.point);
+      if (!(d > 1e-12)) { ctx.print('Axis endpoint must differ from the base center.'); continue; }
+      axisDir = { x: p.point.x - base.x, y: p.point.y - base.y };
+      remember(ctx, '_HEIGHT', d);
+      return d;
+    }
     if (onKeyword && (yield* onKeyword(h))) continue;
     return null;
   }
 }
 
 /** Circle-like base: center point (or 3P / 2P) and radius. */
-function* circularBase(ctx: CommandContext, centerMsg: string, radiusMsg: string, keywords: string[]): Gen<{ center: Vec2; radius: number } | null> {
+interface CircularBase { center: Vec2; radius: number; /** Elliptical base: major-axis direction (UCS-free, world) and minor/major ratio. */ ellipse?: { angle: number; ratio: number } }
+
+function* circularBase(ctx: CommandContext, centerMsg: string, radiusMsg: string, keywords: string[]): Gen<CircularBase | null> {
   const r0 = yield { type: 'point', message: centerMsg, keywords };
   if (r0.kind === 'keyword') {
     if (r0.value === '3P' || r0.value === '2P') {
@@ -147,8 +174,37 @@ function* circularBase(ctx: CommandContext, centerMsg: string, radiusMsg: string
       if (!c) throw new Error('Points are collinear.');
       return { center: c, radius: dist(c, pts[0]!) };
     }
-    ctx.print(`${r0.value} is not available yet.`);
-    return null;
+    if (r0.value === 'Ttr') {
+      const a = yield { type: 'entity', message: 'Specify point on object for first tangent' };
+      if (a.kind !== 'entity') return null;
+      const b = yield { type: 'entity', message: 'Specify point on object for second tangent' };
+      if (b.kind !== 'entity') return null;
+      const rr = yield* distanceInput('Specify radius of circle', undefined, lastNum(ctx, '_RADIUS'));
+      if (typeof rr !== 'number' || !(rr > 0)) return null;
+      const c = ttrCenter(ctx.doc.require(a.handle), a.point, ctx.doc.require(b.handle), b.point, rr);
+      if (!c) { ctx.print('Circle does not exist.'); return null; }
+      remember(ctx, '_RADIUS', rr);
+      return { center: c, radius: rr };
+    }
+    // Elliptical: [Center] or two endpoints of the first axis, then the other axis distance.
+    let center: Vec2, half1: number, angle: number;
+    const e1 = yield { type: 'point', message: 'Specify endpoint of first axis', keywords: ['Center'] };
+    if (e1.kind === 'keyword') {
+      const c = yield { type: 'point', message: 'Specify center point' };
+      if (!isPoint(c)) return null;
+      const a = yield { type: 'point', message: 'Specify distance to first axis', base: c.point };
+      if (!isPoint(a)) return null;
+      center = c.point; half1 = dist(c.point, a.point); angle = angleOf(c.point, a.point);
+    } else {
+      if (!isPoint(e1)) return null;
+      const e2 = yield { type: 'point', message: 'Specify other endpoint of first axis', base: e1.point };
+      if (!isPoint(e2)) return null;
+      center = mid(e1.point, e2.point); half1 = dist(e1.point, e2.point) / 2; angle = angleOf(e1.point, e2.point);
+    }
+    const o = yield* distanceInput('Specify endpoint of second axis', center, undefined);
+    if (typeof o !== 'number' || !(half1 > 0) || !(o > 0)) return null;
+    // Keep the longer axis as the "radius" so the ratio stays <= 1.
+    return half1 >= o ? { center, radius: half1, ellipse: { angle, ratio: o / half1 } } : { center, radius: o, ellipse: { angle: angle + Math.PI / 2, ratio: half1 / o } };
   }
   if (!isPoint(r0)) return null;
   const center = r0.point;
@@ -213,6 +269,25 @@ const boxLike = (name: 'BOX' | 'WEDGE'): CommandDefinition => ({
   },
 });
 
+/** CYLINDER/CONE: circular bases use the exact primitive, elliptical ones a lofted mesh; "Axis endpoint" lays it on its side. */
+const addRound = (ctx: CommandContext, b: CircularBase, topScale: number, h: number, ucs: Ucs, shape: SolidShape) => {
+  let sh: SolidShape = shape, base = placement(b.center, 0, ucs);
+  if (b.ellipse) {
+    const { angle, ratio } = b.ellipse;
+    // Ellipse in the base's local frame (the placement already turns by the UCS angle).
+    const a = angle - (axisDir ? 0 : ucs.angle), c = Math.cos(a), s = Math.sin(a);
+    const ring = (k: number) => Array.from({ length: 64 }, (_, i) => {
+      const t = (i * Math.PI * 2) / 64, x = b.radius * k * Math.cos(t), y = b.radius * ratio * k * Math.sin(t);
+      return { x: x * c - y * s, y: x * s + y * c };
+    });
+    const m = loftMesh([{ pts: ring(1), z: 0 }, { pts: ring(Math.max(topScale, 1e-4)), z: h }]);
+    if (!m) throw new Error('Could not build the elliptical solid.');
+    sh = { kind: 'MESH', ...m };
+  }
+  if (axisDir) base = axisPlacement(b.center, axisDir);
+  addSolid(ctx, sh, base);
+};
+
 const CYLINDER: CommandDefinition = {
   name: 'CYLINDER',
   *run(ctx) {
@@ -221,7 +296,7 @@ const CYLINDER: CommandDefinition = {
     if (!b) return;
     const h = yield* heightInput(ctx, b.center, ['Axis endpoint']);
     if (h === null) return;
-    addSolid(ctx, { kind: 'CYLINDER', radius: b.radius, height: h }, placement(b.center, 0, ucs));
+    addRound(ctx, b, 1, h, ucs, { kind: 'CYLINDER', radius: b.radius, height: h });
   },
 };
 
@@ -240,7 +315,7 @@ const CONE: CommandDefinition = {
       return true;
     });
     if (h === null) return;
-    addSolid(ctx, { kind: 'CONE', radius: b.radius, topRadius: top, height: h }, placement(b.center, 0, ucs));
+    addRound(ctx, b, top / b.radius, h, ucs, { kind: 'CONE', radius: b.radius, topRadius: top, height: h });
   },
 };
 
@@ -281,6 +356,7 @@ const PYRAMID: CommandDefinition = {
     let sides = (ctx.doc.sysvars._SIDES as number | undefined) ?? 4;
     let inscribed = false;
     let center: Vec2 | null = null;
+    let edge: { a: Vec2; b: Vec2 } | null = null;
     while (!center) {
       ctx.print(`${sides} sides ${inscribed ? 'Inscribed' : 'Circumscribed'}`);
       const r = yield { type: 'point', message: 'Specify center point of base', keywords: ['Edge', 'Sides'] };
@@ -289,12 +365,23 @@ const PYRAMID: CommandDefinition = {
         if (n.kind !== 'number') return;
         if (n.value < 3 || n.value > 32) { ctx.print('Requires an integer between 3 and 32.'); continue; }
         sides = Math.round(n.value); ctx.doc.sysvars._SIDES = sides;
-      } else if (r.kind === 'keyword') ctx.print('Edge is not available yet.');
-      else if (isPoint(r)) center = r.point;
+      } else if (r.kind === 'keyword') {
+        // Edge: the base is the regular polygon to the left of the picked edge.
+        const a = yield { type: 'point', message: 'Specify first endpoint of edge' };
+        if (!isPoint(a)) return;
+        const b = yield { type: 'point', message: 'Specify second endpoint of edge', base: a.point };
+        if (!isPoint(b)) return;
+        const L = dist(a.point, b.point);
+        if (!(L > 1e-12)) throw new Error('Edge endpoints must differ.');
+        const apo = L / (2 * Math.tan(Math.PI / sides)), m = mid(a.point, b.point), u = { x: (b.point.x - a.point.x) / L, y: (b.point.y - a.point.y) / L };
+        center = { x: m.x - u.y * apo, y: m.y + u.x * apo };
+        edge = { a: a.point, b: b.point };
+      } else if (isPoint(r)) center = r.point;
       else return;
     }
     let radius = 0, angle = 0;
-    for (;;) {
+    if (edge) { inscribed = true; radius = dist(center, edge.a); angle = angleOf(center, edge.a) - ucs.angle; }
+    else for (;;) {
       const r: PromptResult = yield {
         type: 'distance', message: 'Specify base radius', base: center, keywords: [inscribed ? 'Circumscribed' : 'Inscribed'],
         ...(lastNum(ctx, '_RADIUS') !== undefined && { defaultValue: lastNum(ctx, '_RADIUS')! }),
@@ -320,7 +407,7 @@ const PYRAMID: CommandDefinition = {
     });
     if (h === null) return;
     const topVertexR = inscribed ? top : top / Math.cos(Math.PI / sides);
-    addSolid(ctx, { kind: 'PYRAMID', sides, radius: vertexR, topRadius: topVertexR, height: h, rotation }, placement(center, 0, ucs));
+    addSolid(ctx, { kind: 'PYRAMID', sides, radius: vertexR, topRadius: topVertexR, height: h, rotation }, axisDir ? axisPlacement(center, axisDir) : placement(center, 0, ucs));
   },
 };
 
@@ -426,6 +513,37 @@ const setUcs = (ctx: CommandContext, u: Ucs) => {
   });
 };
 
+/** Named UCSs live in the drawing (sysvar _UCSNAMED). */
+const namedUcs = (ctx: CommandContext): Record<string, Ucs> => {
+  const v = ctx.doc.sysvars._UCSNAMED;
+  return v && typeof v === 'object' ? (v as Record<string, Ucs>) : {};
+};
+
+/** UCS OBject: origin and X direction from the picked object, like AutoCAD's rules for 2D objects. */
+const ucsFromObject = (e: CadEntity, pick: Vec2): Ucs => {
+  switch (e.type) {
+    case 'LINE': {
+      const near = dist(pick, e.start) <= dist(pick, e.end);
+      return { origin: near ? e.start : e.end, angle: near ? angleOf(e.start, e.end) : angleOf(e.end, e.start) };
+    }
+    case 'CIRCLE': case 'ARC': return { origin: e.center, angle: angleOf(e.center, pick) };
+    case 'TEXT': return { origin: e.position, angle: e.rotation };
+    case 'LWPOLYLINE': {
+      const v = e.vertices;
+      let best = 0, bd = Infinity;
+      for (let i = 0; i < (e.closed ? v.length : v.length - 1); i++) {
+        const a = v[i]!, b = v[(i + 1) % v.length]!, d = dist(pick, mid(a, b));
+        if (d < bd) { bd = d; best = i; }
+      }
+      const a = v[best]!, b = v[(best + 1) % v.length]!;
+      return { origin: { x: a.x, y: a.y }, angle: angleOf(a, b) };
+    }
+    case 'INSERT': return { origin: e.position, angle: Math.atan2(e.xAxis.y, e.xAxis.x) };
+    case 'ELLIPSE': return { origin: e.center, angle: Math.atan2(e.majorAxis.y, e.majorAxis.x) };
+    default: return { origin: pick, angle: 0 };
+  }
+};
+
 const UCS: CommandDefinition = {
   name: 'UCS',
   *run(ctx) {
@@ -464,8 +582,39 @@ const UCS: CommandDefinition = {
         ctx.print(`UCS X axis now at ${formatNumber((((cur.angle + a.value) * 180) / Math.PI) % 360, 4)}°.`);
         return;
       }
+      case 'OBject': {
+        const o = yield { type: 'entity', message: 'Select object to align UCS' };
+        if (o.kind !== 'entity') return;
+        const e = ctx.doc.require(o.handle);
+        setUcs(ctx, ucsFromObject(e, o.point));
+        return;
+      }
+      case 'View':
+        // Plan views have no twist: the UCS keeps its origin and lines up with the screen.
+        setUcs(ctx, { origin: cur.origin, angle: 0 });
+        return;
+      case 'NAmed': {
+        const named = namedUcs(ctx);
+        const k = yield { type: 'keyword', message: 'Enter an option', keywords: ['Restore', 'Save', 'Delete', '?'], defaultValue: 'Restore' };
+        if (k.kind !== 'keyword') return;
+        if (k.value === '?') {
+          const names = Object.keys(named);
+          ctx.print(names.length ? names.map((n) => `  ${n}: origin ${formatNumber(named[n]!.origin.x)},${formatNumber(named[n]!.origin.y)}, angle ${formatNumber((named[n]!.angle * 180) / Math.PI)}`).join('\n') : 'No named UCSs.');
+          return;
+        }
+        const nm = yield { type: 'string', message: k.value === 'Save' ? 'Enter name to save current UCS' : `Enter name of UCS to ${k.value.toLowerCase()}` };
+        if (nm.kind !== 'string' || !nm.value.trim()) return;
+        const key = nm.value.trim().toUpperCase();
+        if (k.value === 'Save') { ctx.doc.setSysVar('_UCSNAMED', { ...named, [key]: { origin: { ...cur.origin }, angle: cur.angle } }); return; }
+        const u = named[key];
+        if (!u) { ctx.print(`Cannot find UCS "${nm.value.trim()}".`); return; }
+        if (k.value === 'Delete') { const { [key]: _, ...rest } = named; ctx.doc.setSysVar('_UCSNAMED', rest); ctx.print(`UCS "${key}" deleted.`); return; }
+        setUcs(ctx, u);
+        return;
+      }
       default:
-        ctx.print(`${r.value} needs a tilted (3D) UCS, which is not available yet.`);
+        // X / Y / ZAxis / Face tilt the drawing plane out of XY. OpenCAD's UCS always lies in the XY plane.
+        ctx.print(`The ${r.value} option tilts the drawing plane out of XY, but OpenCAD's UCS always stays in the XY plane. Use Z, 3 points or OBject to rotate it within XY.`);
     }
   },
 };

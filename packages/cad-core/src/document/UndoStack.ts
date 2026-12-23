@@ -67,6 +67,14 @@ export class UndoStack {
     return op;
   }
 
+  /** Number of ops recorded so far in the open group (a mark for revertTo). */
+  get openOpCount(): number { return this.open?.ops.length ?? 0; }
+
+  /** Revert the open group back to a mark from openOpCount (in-command Undo of a multi-op step). */
+  revertTo(mark: number): void {
+    while (this.open && this.open.ops.length > mark) this.popLastOp();
+  }
+
   undo(): UndoGroup | undefined {
     const g = this.undoList.pop();
     if (!g) return undefined;

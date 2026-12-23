@@ -42,7 +42,14 @@ export interface CircleEntity extends EntityBase { type: 'CIRCLE'; center: Vec2;
 /** CCW arc from startAngle to endAngle (radians). */
 export interface ArcEntity extends EntityBase { type: 'ARC'; center: Vec2; radius: number; startAngle: number; endAngle: number }
 export interface PointEntity extends EntityBase { type: 'POINT'; position: Vec2 }
-export interface PolylineVertex { x: number; y: number; /** tan(sweep/4), DXF semantics; 0 = straight. */ bulge: number }
+export interface PolylineVertex {
+  x: number; y: number;
+  /** tan(sweep/4), DXF semantics; 0 = straight. */
+  bulge: number;
+  /** Width at the start / end of the segment leaving this vertex (PLINE Width/Halfwidth); absent = the polyline's constantWidth. */
+  startWidth?: number;
+  endWidth?: number;
+}
 export interface PolylineEntity extends EntityBase {
   type: 'LWPOLYLINE';
   vertices: PolylineVertex[];
@@ -57,15 +64,61 @@ export interface TextEntity extends EntityBase {
   type: 'TEXT'; position: Vec2; height: number; rotation: number; value: string; style: string;
 }
 
+/** Gradient fill (GRADIENT command): colour 1 is the entity colour. */
+export interface HatchGradient {
+  name: 'LINEAR' | 'CYLINDER' | 'INVCYLINDER' | 'SPHERICAL' | 'INVSPHERICAL' | 'HEMISPHERICAL' | 'CURVED';
+  color2: Color;
+  /** Radians. */
+  angle: number;
+  /** Centred (true) or shifted towards the upper left. */
+  centered: boolean;
+}
+
+/**
+ * Hatch / solid fill / gradient. `loops` are closed boundary loops (outer
+ * boundaries and islands); the area between them is filled with the even-odd
+ * rule, which gives AutoCAD's "Normal" island style.
+ */
+export interface HatchEntity extends EntityBase {
+  type: 'HATCH';
+  loops: PolylineVertex[][];
+  /** Pattern name (SOLID, ANSI31, NET…). */
+  pattern: string;
+  scale: number;
+  /** Pattern angle, radians. */
+  angle: number;
+  gradient: HatchGradient | null;
+}
+
 /**
  * Parametric 3D solid primitive (DXF type 3DSOLID). `matrix` places the
  * primitive's local frame (base on z = 0) in the WCS.
  */
 export interface SolidEntity extends EntityBase { type: '3DSOLID'; shape: SolidShape; matrix: Mat4 }
 
+/**
+ * Block reference (INSERT). `entities` is a copy of the block definition's
+ * contents in block coordinates (base point at the origin), kept in step
+ * with the definition by BLOCK/BEDIT redefinitions; the reference places
+ * them with the affine frame position + x·xAxis + y·yAxis (xAxis ⟂ yAxis,
+ * equal lengths: a similarity, so arcs stay arcs). On children, layer "0"
+ * and ByBlock properties take the reference's values, as in AutoCAD.
+ */
+export interface InsertEntity extends EntityBase {
+  type: 'INSERT';
+  block: string;
+  position: Vec2;
+  xAxis: Vec2;
+  yAxis: Vec2;
+  entities: CadEntity[];
+}
+
+/** Block table entry. Contents are in block coordinates (the base point is the origin). */
+export interface BlockDef { name: string; description: string; entities: CadEntity[] }
+
 export type CadEntity =
   | LineEntity | RayEntity | XlineEntity | CircleEntity | ArcEntity
-  | PointEntity | PolylineEntity | EllipseEntity | TextEntity | SolidEntity;
+  | PointEntity | PolylineEntity | EllipseEntity | TextEntity | SolidEntity | HatchEntity | InsertEntity;
 
 export type EntityType = CadEntity['type'];
 

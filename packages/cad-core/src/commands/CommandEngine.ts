@@ -51,6 +51,8 @@ export class CommandEngine {
   private defs = new Map<string, CommandDefinition>();
   private gen: CommandGenerator | null = null;
   private def: CommandDefinition | null = null;
+  /** Commands interrupted by a transparent one ('ZOOM during LINE); resumed when it ends. */
+  private suspended: { gen: CommandGenerator; def: CommandDefinition; state: EngineState }[] = [];
   private lastCommand: string | null = null;
   private stateListeners = new Set<EngineListener>();
   private historyListeners = new Set<HistoryListener>();
@@ -111,12 +113,21 @@ export class CommandEngine {
     if (!r) { this.print(`Unknown command "${input.trim().toUpperCase()}".  Press F1 for help.`); return false; }
     const def = this.defs.get(r.command);
     if (!def) { this.print(`${r.command} is not available yet in this build.`); return false; }
+    let nested = false;
     if (this.gen) {
-      if (!(r.transparent && def.transparent)) this.cancel();
+      if (def.transparent && (r.transparent || this.state.prompt)) {
+        // Suspend the running command; its undo group also collects the transparent command's changes.
+        this.suspended.push({ gen: this.gen, def: this.def!, state: this.state });
+        nested = true;
+      } else if (r.transparent) {
+        this.print('** That command may not be invoked transparently **');
+        this.reprompt();
+        return false;
+      } else this.cancel();
     }
     this.aliases.noteUsage(r.command);
     this.lastCommand = input.trim();
-    this.print(`Command: ${input.trim().toUpperCase()}`);
+    this.print(nested ? `>>${input.trim().replace(/^'/, '').toUpperCase()}` : `Command: ${input.trim().toUpperCase()}`);
 
     const ctx: CommandContext = {
       doc: this.doc,
@@ -127,7 +138,7 @@ export class CommandEngine {
       setPreviousSelection: (h) => { this.previousSelection = h; },
     };
     this.def = def;
-    if (!def.noUndo) this.doc.undo.begin(def.name);
+    if (!def.noUndo && !nested) this.doc.undo.begin(def.name);
     this.gen = def.run(ctx, { dash: r.dash });
     this.selection = [];
     this.setState({ command: def.name });
@@ -138,13 +149,29 @@ export class CommandEngine {
   /** ESC: end the active command, keeping what it already created (AutoCAD behaviour). */
   cancel(): void {
     if (!this.gen) { this.selection = []; return; }
-    try { this.gen.return(undefined); } finally {
-      this.print('*Cancel*');
-      this.finish();
+    // ESC ends a transparent command and the command it interrupted, like AutoCAD.
+    try { this.gen.return(undefined); } catch { /* ignore */ }
+    while (this.suspended.length) {
+      const s = this.suspended.pop()!;
+      try { s.gen.return(undefined); } catch { /* ignore */ }
+      this.gen = s.gen; this.def = s.def;
     }
+    this.print('*Cancel*');
+    this.finish();
+  }
+
+  /** Back to the interrupted command after a transparent one. Returns false when nothing was suspended. */
+  private resume(): boolean {
+    const s = this.suspended.pop();
+    if (!s) return false;
+    this.gen = s.gen; this.def = s.def;
+    this.print(`Resuming ${s.def.name} command.`);
+    this.setState({ ...s.state, osnapOverride: null });
+    return true;
   }
 
   private finish(): void {
+    if (this.suspended.length) { this.resume(); return; }
     if (this.def && !this.def.noUndo) this.doc.undo.end();
     this.gen = null;
     this.def = null;
@@ -158,6 +185,8 @@ export class CommandEngine {
       next = first ? this.gen.next(undefined as unknown as PromptResult) : this.gen.next(result);
     } catch (err) {
       this.print(err instanceof Error ? err.message : String(err));
+      // A failed transparent command just hands control back.
+      if (this.resume()) return;
       // A failed command keeps nothing half-done.
       if (this.def && !this.def.noUndo) this.doc.undo.rollback();
       this.gen = null; this.def = null;
@@ -184,8 +213,8 @@ export class CommandEngine {
     const p = this.state.prompt!;
     this.print(`${this.state.promptText} ${text}`);
 
-    // Transparent command inside another command ('ZOOM, 'PAN …) — not yet nested; reject politely.
-    if (text.startsWith("'")) { this.print('Transparent commands are handled by the view.'); return this.reprompt(); }
+    // Transparent command inside another command ('ZOOM, 'PAN, 'GRID …).
+    if (text.startsWith("'") && text.length > 1) { this.run(text); return; }
 
     if (!text) {
       if (p.defaultValue !== undefined) return this.answerDefault(p);
@@ -207,7 +236,7 @@ export class CommandEngine {
             return;
           }
           const r = this.parsePointText(text, p.base);
-          if (!r) return this.invalid('Invalid point.');
+          if (!r) return p.acceptText ? this.step({ kind: 'string', value: text }) : this.invalid('Invalid point.');
           return this.acceptPoint(r);
         }
         case 'distance': {

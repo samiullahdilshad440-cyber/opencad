@@ -63,7 +63,7 @@ export const writePdf = (snap: DocumentSnapshot, opts: PdfOptions = {}): string 
 
   for (const it of plot.items) {
     style(it.rgb, it.weight, it.kind === 'path' ? it.dash : []);
-    if (it.kind === 'path') {
+    if (it.kind === 'path' || it.kind === 'fill') {
       const ops: string[] = [];
       for (const cmd of it.cmds) {
         if (cmd.t === 'M') ops.push(`${X(cmd.x)} ${Y(cmd.y)} m`);
@@ -71,7 +71,7 @@ export const writePdf = (snap: DocumentSnapshot, opts: PdfOptions = {}): string 
         else if (cmd.t === 'Z') ops.push('h');
         else for (const b of arcToBeziers(cmd.cx, cmd.cy, cmd.r, cmd.a0, cmd.sweep)) ops.push(`${X(b[0]!)} ${Y(b[1]!)} ${X(b[2]!)} ${Y(b[3]!)} ${X(b[4]!)} ${Y(b[5]!)} c`);
       }
-      c.push(`${ops.join(' ')} S`);
+      c.push(`${ops.join(' ')} ${it.kind === 'fill' ? 'f*' : 'S'}`);
     } else if (it.kind === 'dot') {
       const r = Math.max(it.weight, 0.25) * PT;
       c.push(`${f(ox + it.x * s - r)} ${f(oy + it.y * s - r)} ${f(2 * r)} ${f(2 * r)} re f`);

@@ -1,4 +1,4 @@
-import type { StandardView, VisualStyleName } from '@opencad/cad-core';
+import type { StandardView, Vec2, VisualStyleName } from '@opencad/cad-core';
 import { VISUAL_STYLE_LABELS } from '@opencad/cad-core';
 import { host, useUi } from '../state/store';
 import { setTitleGetter, ViewController } from './ViewController';
@@ -50,7 +50,12 @@ host.view = (a) => {
     case 'plan': view.planView(); break;
     case 'zoom': {
       const m = a.mode.toLowerCase();
-      if (m.startsWith('e') || m.startsWith('a')) view.zoomExtents();
+      const args = (a.args ?? {}) as { a?: Vec2; b?: Vec2; center?: Vec2; height?: number; factor?: number };
+      if (m === 'window' && args.a && args.b) view.zoomWindow(args.a, args.b);
+      else if (m === 'center' && args.center) view.zoomCenter(args.center, args.height, args.factor);
+      else if (m === 'scale' && args.factor) view.zoomBy(args.factor);
+      else if (m === 'scaleextents' && args.factor) { view.zoomExtents(); view.zoomBy(args.factor); }
+      else if (m.startsWith('e') || m.startsWith('a')) view.zoomExtents();
       else if (m.startsWith('p')) view.zoomPrevious();
       else if (m.startsWith('i')) view.zoomBy(2);
       else if (m.startsWith('o')) view.zoomBy(0.5);

@@ -1,6 +1,6 @@
 import {
-  colorRgb, effectiveColor, effectiveLineweight, effectiveLinetype, entityBBox, INFINITE_EXTENT, linetypePattern,
-  normAngle, toPrims, type CadEntity, type DocumentSnapshot, type Layer,
+  colorRgb, effectiveColor, effectiveLineweight, effectiveLinetype, entityBBox, hatchRings, hatchSegments, INFINITE_EXTENT, leafEntities, linetypePattern,
+  normAngle, patternUnit, toPrims, type CadEntity, type DocumentSnapshot, type Layer,
 } from '@opencad/cad-core';
 
 /**
@@ -18,6 +18,8 @@ export type PathCmd =
 export interface PlotStyle { rgb: [number, number, number]; /** mm */ weight: number; /** world units, LTSCALE applied */ dash: number[] }
 export type PlotItem =
   | ({ kind: 'path'; cmds: PathCmd[] } & PlotStyle)
+  /** Even-odd filled area (SOLID / gradient hatches; gradients plot as their first colour). */
+  | ({ kind: 'fill'; cmds: PathCmd[] } & PlotStyle)
   | ({ kind: 'dot'; x: number; y: number } & PlotStyle)
   | ({ kind: 'text'; x: number; y: number; height: number; rotation: number; value: string } & PlotStyle);
 
@@ -94,13 +96,27 @@ export const entityPath = (e: CadEntity, clip: { minX: number; minY: number; max
       }
       return out;
     }
+    case 'HATCH': {
+      // Pattern hatches plot their pattern lines (boundaries aren't drawn, like AutoCAD).
+      const segs = hatchSegments(e, hatchRings(e), 1) ?? [];
+      const out: PathCmd[] = [];
+      for (let i = 0; i < segs.length; i += 4) out.push({ t: 'M', x: segs[i]!, y: segs[i + 1]! }, { t: 'L', x: segs[i + 2]!, y: segs[i + 3]! });
+      return out;
+    }
+    case 'INSERT': return leafEntities(e).flatMap((k) => entityPath(k, clip));
     case 'POINT': case 'TEXT': return [];
   }
 };
 
+const ringsPath = (rings: { x: number; y: number }[][]): PathCmd[] =>
+  rings.flatMap((r) => [{ t: 'M' as const, x: r[0]!.x, y: r[0]!.y }, ...r.slice(1).map((p) => ({ t: 'L' as const, x: p.x, y: p.y })), { t: 'Z' as const }]);
+
 export const plotList = (snap: DocumentSnapshot, opts: PlotOptions = {}): PlotList => {
   const layers = new Map(snap.layers.map((l) => [l.name, l]));
-  const ents = snap.entities.filter((e) => (e.space ?? 'model') === 'model' && visibleLayer(layers.get(e.layer)));
+  // Block references plot their contents; each piece obeys its own layer's visibility.
+  const ents = snap.entities
+    .filter((e) => (e.space ?? 'model') === 'model' && visibleLayer(layers.get(e.layer)))
+    .flatMap((e) => (e.type === 'INSERT' ? leafEntities(e).filter((k) => visibleLayer(layers.get(k.layer))) : [e]));
   let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
   for (const e of ents) {
     const b = entityBBox(e);
@@ -119,7 +135,15 @@ export const plotList = (snap: DocumentSnapshot, opts: PlotOptions = {}): PlotLi
       weight: effectiveLineweight(e, layers) / 100,
       dash: linetypePattern(effectiveLinetype(e, layers)).map((v) => v * ltscale),
     };
-    if (e.type === 'POINT') items.push({ kind: 'dot', x: e.position.x, y: e.position.y, ...style });
+    if (e.type === 'HATCH') {
+      if (e.pattern === 'SOLID' || e.gradient) items.push({ kind: 'fill', cmds: ringsPath(hatchRings(e)), ...style, dash: [] });
+      else {
+        const segs = hatchSegments(e, hatchRings(e), patternUnit(snap.sysvars.INSUNITS)) ?? [];
+        const cmds: PathCmd[] = [];
+        for (let i = 0; i < segs.length; i += 4) cmds.push({ t: 'M', x: segs[i]!, y: segs[i + 1]! }, { t: 'L', x: segs[i + 2]!, y: segs[i + 3]! });
+        if (cmds.length) items.push({ kind: 'path', cmds, ...style, dash: [] });
+      }
+    } else if (e.type === 'POINT') items.push({ kind: 'dot', x: e.position.x, y: e.position.y, ...style });
     else if (e.type === 'TEXT') {
       const value = decodeControlCodes(e.value);
       if (value.trim()) items.push({ kind: 'text', x: e.position.x, y: e.position.y, height: e.height, rotation: e.rotation, value, ...style });

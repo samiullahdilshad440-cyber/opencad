@@ -1,4 +1,4 @@
-import type { CadEntity, Handle, Layer } from '../entities/types';
+import type { BlockDef, CadEntity, Handle, Layer } from '../entities/types';
 
 /**
  * Atomic, invertible document operations. These are the single source of truth
@@ -13,7 +13,9 @@ export type DocOp =
   | { op: 'layer.create'; layer: Layer }
   | { op: 'layer.delete'; layer: Layer }
   | { op: 'layer.modify'; before: Layer; after: Layer }
-  | { op: 'sysvar.set'; name: string; before: unknown; after: unknown };
+  | { op: 'sysvar.set'; name: string; before: unknown; after: unknown }
+  /** Create (before = null), redefine or delete (after = null) a block definition. */
+  | { op: 'block.set'; name: string; before: BlockDef | null; after: BlockDef | null };
 
 export const invertOp = (o: DocOp): DocOp => {
   switch (o.op) {
@@ -24,6 +26,7 @@ export const invertOp = (o: DocOp): DocOp => {
     case 'layer.delete': return { op: 'layer.create', layer: o.layer };
     case 'layer.modify': return { op: 'layer.modify', before: o.after, after: o.before };
     case 'sysvar.set': return { op: 'sysvar.set', name: o.name, before: o.after, after: o.before };
+    case 'block.set': return { op: 'block.set', name: o.name, before: o.after, after: o.before };
   }
 };
 
@@ -50,5 +53,6 @@ export const opKeys = (o: DocOp): string[] => {
     case 'layer.delete': return [`l:${o.layer.name}`];
     case 'layer.modify': return o.before.name === o.after.name ? [`l:${o.after.name}`] : [`l:${o.before.name}`, `l:${o.after.name}`];
     case 'sysvar.set': return [`s:${o.name}`];
+    case 'block.set': return [`b:${o.name.toUpperCase()}`];
   }
 };

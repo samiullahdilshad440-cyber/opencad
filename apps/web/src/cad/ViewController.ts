@@ -1,6 +1,6 @@
 import {
   angleOf, applyOrtho, applyPolar, bboxAround, containsBBox, dist, entityBBox, entityDistance, formatLength, formatNumber,
-  intersect, intersectsBBox, normAngle, OsnapMode, polar, rad2deg, resolveOsnap, segment, snapToGrid, toPrims,
+  intersect, intersectsBBox, normAngle, polar, rad2deg, resolveOsnap, segment, snapToGrid, toPrims,
   translation, ucsFromSysvars, ucsToWorld, worldToUcs,
   type BBox, type CadDocument, type CadEntity, type CommandEngine, type Handle, type SnapCandidate, type StandardView,
   type Ucs, type Vec2, type Vec3, type VisualStyleName,
@@ -45,8 +45,6 @@ export const VIEW_LABELS: Record<StandardView, string> = {
   swiso: 'SW Isometric', seiso: 'SE Isometric', neiso: 'NE Isometric', nwiso: 'NW Isometric',
 };
 
-const ALL_RUNNING = OsnapMode.END | OsnapMode.MID | OsnapMode.CEN | OsnapMode.INT | OsnapMode.QUA |
-  OsnapMode.PER | OsnapMode.TAN | OsnapMode.EXT | OsnapMode.NOD | OsnapMode.GCE;
 
 /** Height of the floating command line + history that overlays the canvas bottom. */
 const BOTTOM_RESERVED = 100;
@@ -237,6 +235,25 @@ export class ViewController {
     this.pushView();
     this.anim = null;
     this.view.restore(this.extentsSnapshot());
+    this.viewChanged();
+  }
+
+  /** ZOOM Window / Object: fit a world rectangle (plan view). */
+  zoomWindow(a: Vec2, b: Vec2): void {
+    if (Math.abs(a.x - b.x) < 1e-12 && Math.abs(a.y - b.y) < 1e-12) return;
+    this.pushView();
+    this.anim = null;
+    this.view.fit(v3(Math.min(a.x, b.x), Math.min(a.y, b.y)), v3(Math.max(a.x, b.x), Math.max(a.y, b.y)), BOTTOM_RESERVED, 1);
+    this.viewChanged();
+  }
+
+  /** ZOOM Center: new view centre with a height (world units) or a magnification factor. */
+  zoomCenter(c: Vec2, height?: number, factor?: number): void {
+    this.pushView();
+    this.anim = null;
+    this.view.target = v3(c.x, c.y);
+    if (height && height > 0) this.view.scale = height / this.view.height;
+    else if (factor && factor > 0) this.view.scale /= factor;
     this.viewChanged();
   }
 
@@ -517,7 +534,7 @@ export class ViewController {
 
     const base = this.promptBase();
     const override = this.engine.state.osnapOverride;
-    const modes = override !== null ? override : settings.osnap ? ((sv.OSMODE as number) | ALL_RUNNING) : 0;
+    const modes = override !== null ? override : settings.osnap ? (sv.OSMODE as number) : 0;
     if (modes) {
       const aperture = (sv.APERTURE as number) * this.view.scale;
       this.snap = resolveOsnap(this.doc, {
@@ -558,7 +575,9 @@ export class ViewController {
     let best: Handle | null = null, bestD = Infinity;
     for (const e of this.doc.queryVisible(bboxAround(w, tol))) {
       if (!this.doc.isSelectable(e)) continue;
-      const d = entityDistance(e, w);
+      let d = entityDistance(e, w);
+      // A click inside a hatch selects it only when nothing else is in the pickbox.
+      if (e.type === 'HATCH' && d === 0) d = tol * 0.999;
       if (d <= tol && d < bestD) { bestD = d; best = e.handle; }
     }
     return best;
@@ -870,7 +889,7 @@ export class ViewController {
     const { width, height } = this.view;
     const selectMode = !this.wantsPoint();
     const pick = (this.doc.sysvars.PICKBOX as number) + 2;
-    const crossSize = 0.05 * Math.max(width, height); // CURSORSIZE ≈ 5%
+    const crossSize = (Math.max(1, Math.min(100, (this.doc.sysvars.CURSORSIZE as number | undefined) ?? 5)) / 100) * Math.max(width, height);
     const axes = this.ucsAxes(this.cursorWorld);
     const plan = this.view.isPlan;
     const x = Math.round(c.x) + 0.5, y = Math.round(c.y) + 0.5;
@@ -1009,6 +1028,8 @@ export const gripPoints = (e: CadEntity): Vec2[] => {
     case 'ELLIPSE': return [e.center];
     case 'RAY': case 'XLINE': return [e.base];
     case '3DSOLID': return [{ x: e.matrix[12]!, y: e.matrix[13]! }];
+    case 'HATCH': return [];
+    case 'INSERT': return [e.position];
   }
 };
 

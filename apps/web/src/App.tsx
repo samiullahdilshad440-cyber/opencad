@@ -3,6 +3,7 @@ import { useUi } from './state/store';
 import { initCloud } from './cloud/cloud';
 import './cloud/commands';
 import { CloudDialogs } from './ui/dialogs/CloudDialogs';
+import { SettingsDialog } from './ui/dialogs/SettingsDialog';
 import { Ribbon } from './ui/ribbon/Ribbon';
 import { installKeyboard } from './ui/shell/keyboard';
 import { StatusBar } from './ui/shell/StatusBar';
@@ -39,6 +40,7 @@ export const App = () => {
       </div>
       <StatusBar />
       <CloudDialogs />
+      <SettingsDialog />
     </div>
   );
 };

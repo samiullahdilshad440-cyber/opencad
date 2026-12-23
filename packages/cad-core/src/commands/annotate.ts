@@ -24,27 +24,86 @@ export const textWidth = (value: string, height: number) => value.length * heigh
 export const fmtLen = (ctx: { doc: { sysvars: Record<string, unknown> } }, v: number) =>
   formatLength(v, (ctx.doc.sysvars.LUNITS as number) ?? 2, (ctx.doc.sysvars.LUPREC as number) ?? 4);
 
+/** TEXT justification codes (as typed after "Justify"). */
+const JUSTIFY = ['Left', 'Center', 'Right', 'Align', 'Middle', 'Fit', 'TL', 'TC', 'TR', 'ML', 'MC', 'MR', 'BL', 'BC', 'BR'];
+const JUSTIFY_PROMPT: Record<string, string> = {
+  Left: 'Specify start point of text', Center: 'Specify center point of text', Right: 'Specify right endpoint of text baseline', Middle: 'Specify middle point of text',
+  TL: 'Specify top-left point of text', TC: 'Specify top-center point of text', TR: 'Specify top-right point of text',
+  ML: 'Specify middle-left point of text', MC: 'Specify middle point of text', MR: 'Specify middle-right point of text',
+  BL: 'Specify bottom-left point of text', BC: 'Specify bottom-center point of text', BR: 'Specify bottom-right point of text',
+};
+/**
+ * Offset from the justification point to the text's left-baseline insertion
+ * point, in text-local units (x along the baseline, y up). TEXT entities store
+ * the left baseline, so the alignment is applied when each line is placed.
+ */
+const justifyOffset = (j: string, w: number, h: number): Vec2 => {
+  const fx = j === 'Center' || j === 'Middle' || j.endsWith('C') ? 0.5 : j === 'Right' || j.endsWith('R') ? 1 : 0;
+  // Baseline (Left/Center/Right), middle of cap height, top, or bottom (descender ~ 0.25h).
+  const fy = j.startsWith('T') ? h : j === 'Middle' || j.startsWith('M') ? h / 2 : j.startsWith('B') ? -0.25 * h : 0;
+  return { x: -fx * w, y: -fy };
+};
+
 const TEXT: CommandDefinition = {
   name: 'TEXT',
   *run(ctx) {
-    ctx.print(`Current text style:  "Standard"  Text height:  ${fmtLen(ctx, num(ctx, 'TEXTSIZE', 2.5))}`);
-    const s = yield { type: 'point', message: 'Specify start point of text', keywords: ['Justify', 'Style'] };
-    if (s.kind === 'keyword') { ctx.print(`${s.value} option is not available yet; text is left-justified.`); return; }
+    let style = typeof ctx.doc.sysvars.TEXTSTYLE === 'string' ? (ctx.doc.sysvars.TEXTSTYLE as string) : 'Standard';
+    let just = typeof ctx.doc.sysvars._TEXTJUST === 'string' ? (ctx.doc.sysvars._TEXTJUST as string) : 'Left';
+    ctx.print(`Current text style:  "${style}"  Text height:  ${fmtLen(ctx, num(ctx, 'TEXTSIZE', 2.5))}  Justify: ${just}`);
+    let s: PromptResult;
+    for (;;) {
+      s = yield { type: 'point', message: JUSTIFY_PROMPT[just] ?? 'Specify start point of text', keywords: ['Justify', 'Style'] };
+      if (s.kind !== 'keyword') break;
+      if (s.value === 'Style') {
+        const r = yield { type: 'string', message: 'Enter style name or [?]', defaultValue: style };
+        if (r.kind !== 'string') return;
+        if (r.value.trim() === '?') { ctx.print('Text styles:  "Standard"  (sans, width factor 1)'); continue; }
+        if (r.value.trim().toUpperCase() !== 'STANDARD') { ctx.print(`Cannot find text style "${r.value.trim()}". Only "Standard" exists in this drawing.`); continue; }
+        style = 'Standard'; ctx.doc.sysvars.TEXTSTYLE = style;
+        continue;
+      }
+      const k = yield { type: 'keyword', message: 'Enter an option', keywords: JUSTIFY, defaultValue: just };
+      if (k.kind !== 'keyword') return;
+      just = k.value; ctx.doc.sysvars._TEXTJUST = just;
+    }
     if (s.kind !== 'point') return;
-    const h = yield { type: 'distance', message: 'Specify height', base: s.point, defaultValue: num(ctx, 'TEXTSIZE', 2.5) };
-    if (h.kind !== 'number') return;
-    if (!(h.value > 0)) throw new Error('Text height must be positive.');
-    ctx.doc.setSysVar('TEXTSIZE', h.value);
-    const r = yield { type: 'angle', message: 'Specify rotation angle of text', base: s.point, defaultValue: 0 };
-    const rot = r.kind === 'number' ? r.value : 0;
+    let height: number, rot: number, fitWidth: number | null = null, at = s.point;
+    if (just === 'Align' || just === 'Fit') {
+      // Two baseline endpoints; Align derives the height from the text length, Fit keeps the height.
+      const b = yield { type: 'point', message: 'Specify second endpoint of text baseline', base: s.point };
+      if (b.kind !== 'point') return;
+      if (dist(s.point, b.point) < 1e-12) throw new Error('Baseline endpoints must differ.');
+      rot = Math.atan2(b.point.y - s.point.y, b.point.x - s.point.x);
+      fitWidth = dist(s.point, b.point);
+      height = num(ctx, 'TEXTSIZE', 2.5);
+      if (just === 'Fit') {
+        const h = yield { type: 'distance', message: 'Specify height', base: s.point, defaultValue: height };
+        if (h.kind !== 'number') return;
+        if (!(h.value > 0)) throw new Error('Text height must be positive.');
+        height = h.value; ctx.doc.setSysVar('TEXTSIZE', height);
+      }
+    } else {
+      const h = yield { type: 'distance', message: 'Specify height', base: s.point, defaultValue: num(ctx, 'TEXTSIZE', 2.5) };
+      if (h.kind !== 'number') return;
+      if (!(h.value > 0)) throw new Error('Text height must be positive.');
+      height = h.value;
+      ctx.doc.setSysVar('TEXTSIZE', height);
+      const r = yield { type: 'angle', message: 'Specify rotation angle of text', base: s.point, defaultValue: 0 };
+      rot = r.kind === 'number' ? r.value : 0;
+    }
+    const cos = Math.cos(rot), sin = Math.sin(rot);
     // DTEXT: each Enter starts a new line below; an empty line ends the command.
-    let at = s.point;
     for (;;) {
       const t = yield { type: 'string', message: 'Enter text', allowNone: true };
       if (t.kind !== 'string' || !t.value.trim()) return;
-      add(ctx, { type: 'TEXT', position: at, height: h.value, rotation: rot, value: t.value, style: 'Standard' });
-      const step = h.value * 1.6667;
-      at = { x: at.x + Math.sin(rot) * step, y: at.y - Math.cos(rot) * step };
+      let h = height;
+      // Align: the text fills the baseline, so the height follows from the length.
+      if (just === 'Align' && fitWidth) h = Math.max(1e-6, fitWidth / (t.value.length * 0.6));
+      const o = just === 'Align' || just === 'Fit' ? { x: 0, y: 0 } : justifyOffset(just, textWidth(t.value, h), h);
+      const pos = { x: at.x + o.x * cos - o.y * sin, y: at.y + o.x * sin + o.y * cos };
+      add(ctx, { type: 'TEXT', position: pos, height: h, rotation: rot, value: t.value, style });
+      const step = h * 1.6667;
+      at = { x: at.x + sin * step, y: at.y - cos * step };
     }
   },
 };

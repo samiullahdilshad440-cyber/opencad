@@ -1,13 +1,14 @@
 import {
-  entityBBox, mat4FromAffine2, solidMesh, worldToUcs, ucsToWorld,
+  entityBBox, leafEntities, mat4FromAffine2, patternUnit, solidMesh, worldToUcs, ucsToWorld,
   type Affine2, type BBox, type CadDocument, type CadEntity, type DocOp, type Handle, type SolidEntity, type SolidShape,
   type Ucs, type Vec2, type Vec3, type VisualStyleName,
 } from '@opencad/cad-core';
 import * as THREE from 'three';
 import { colorRgb, effectiveColor, isAci7 } from './colors';
 import { LT_SCREEN_DASH, patternUniforms } from './linetypes';
-import { LINE_FRAGMENT, LINE_VERTEX, TEXT_FRAGMENT, TEXT_VERTEX } from './shaders';
-import { entityZRange, F32_STRIDE, SegmentBuilder, tessellateEntity, U8_STRIDE } from './tessellate';
+import { FILL_F32, FILL_U8, FillBuilder, fillEntity, hasFill } from './fill';
+import { FILL_FRAGMENT, FILL_VERTEX, LINE_FRAGMENT, LINE_VERTEX, TEXT_FRAGMENT, TEXT_VERTEX } from './shaders';
+import { entityZRange, F32_STRIDE, hatchOutline, SegmentBuilder, tessellateEntity, U8_STRIDE } from './tessellate';
 import { GLYPH_CELL_EM, GlyphAtlas, TEXT_F32, TEXT_U8, TextBuilder } from './text';
 import type { View3 } from './view3';
 
@@ -84,11 +85,12 @@ interface Chunk {
   box: { minX: number; minY: number; minZ: number; maxX: number; maxY: number; maxZ: number };
   lines: THREE.Mesh | null;
   text: THREE.Mesh | null;
+  fill: THREE.Mesh | null;
 }
 
 const BUILD_BUDGET_MS = 10;
 const TARGET_PER_CHUNK = 1500;
-const ORDER = { grid: 0, halo: 1, hover: 2, faces: 3, lines: 4, text: 5, ghost: 6 };
+const ORDER = { grid: 0, halo: 1, hover: 2, faces: 3, fill: 3.2, lines: 4, text: 5, ghost: 6 };
 
 const quadIndex = () => new THREE.BufferAttribute(new Uint16Array([0, 2, 1, 1, 2, 3]), 1);
 const lineQuad = () => new THREE.BufferAttribute(new Float32Array([0, -1, 0, 0, 1, 0, 1, -1, 0, 1, 1, 0]), 3);
@@ -124,6 +126,17 @@ const textGeometry = (d: { f32: Float32Array; u8: Uint8Array; count: number }): 
   return g;
 };
 
+const fillGeometry = (d: { f32: Float32Array; u8: Uint8Array; count: number }): THREE.BufferGeometry => {
+  const g = new THREE.BufferGeometry();
+  const fb = new THREE.InterleavedBuffer(d.f32, FILL_F32);
+  g.setAttribute('position', new THREE.InterleavedBufferAttribute(fb, 3, 0));
+  g.setAttribute('aGrad', new THREE.InterleavedBufferAttribute(fb, 4, 3));
+  const ub = new THREE.InterleavedBuffer(d.u8, FILL_U8);
+  g.setAttribute('aColor1', new THREE.InterleavedBufferAttribute(ub, 4, 0, true));
+  g.setAttribute('aColor2', new THREE.InterleavedBufferAttribute(ub, 4, 4, true));
+  return g;
+};
+
 const v3 = (x: number, y: number, z: number): Vec3 => ({ x, y, z });
 
 export class CadRenderer {
@@ -147,6 +160,8 @@ export class CadRenderer {
   private rechunkSuppressedUntil = 0;
 
   private builder = new SegmentBuilder();
+  private fillBuilder = new FillBuilder();
+  private fillMat: THREE.RawShaderMaterial;
   private atlas: GlyphAtlas;
   private atlasTex: THREE.CanvasTexture;
   private atlasVersion = -1;
@@ -214,6 +229,10 @@ export class CadRenderer {
         uInvert7: this.shared.uInvert7!, uUseAlpha: this.shared.uUseAlpha!,
       },
     });
+    this.fillMat = new THREE.RawShaderMaterial({
+      glslVersion: THREE.GLSL3, vertexShader: FILL_VERTEX, fragmentShader: FILL_FRAGMENT, transparent: true, depthWrite: false, side: THREE.DoubleSide,
+      uniforms: { uInvert7: this.shared.uInvert7!, uUseAlpha: this.shared.uUseAlpha!, uAlpha: { value: 1 } },
+    });
     this.hemi.position.set(0, 0, 1); // CAD world is Z-up (three defaults to Y-up)
     this.scene.add(this.hemi, this.sun, this.sun.target);
   }
@@ -261,7 +280,7 @@ export class CadRenderer {
       const [ix, iy] = key.split(',').map(Number) as [number, number];
       c = {
         key, origin: v3((ix + 0.5) * this.cellSize, (iy + 0.5) * this.cellSize, 0), handles: new Set(), dirty: true, urgent: true,
-        lod: 1, segs: 0, box: { minX: Infinity, minY: Infinity, minZ: 0, maxX: -Infinity, maxY: -Infinity, maxZ: 0 }, lines: null, text: null,
+        lod: 1, segs: 0, box: { minX: Infinity, minY: Infinity, minZ: 0, maxX: -Infinity, maxY: -Infinity, maxZ: 0 }, lines: null, text: null, fill: null,
       };
       this.chunks.set(key, c);
     }
@@ -318,8 +337,8 @@ export class CadRenderer {
   }
 
   private disposeChunk(c: Chunk): void {
-    for (const m of [c.lines, c.text]) if (m) { this.scene.remove(m); m.geometry.dispose(); }
-    c.lines = c.text = null;
+    for (const m of [c.lines, c.text, c.fill]) if (m) { this.scene.remove(m); m.geometry.dispose(); }
+    c.lines = c.text = c.fill = null;
   }
 
   private rechunkAll(): void {
@@ -381,18 +400,21 @@ export class CadRenderer {
     if (!es.length) return null;
     const origin = Number.isFinite(minX) ? v3((minX + maxX) / 2, (minY + maxY) / 2, 0) : v3(0, 0, 0);
     const b = new SegmentBuilder(origin.x, origin.y, origin.z, 64);
-    const ctx = { layers: doc.layers, lod, isolines: (doc.sysvars.ISOLINES as number) ?? 4 };
+    const ctx = { layers: doc.layers, lod, isolines: (doc.sysvars.ISOLINES as number) ?? 4, unit: patternUnit(doc.sysvars.INSUNITS) };
     for (const e of es) {
       if (e.type === 'RAY' || e.type === 'XLINE') {
         // Previews of infinite lines: a long finite stand-in around the entity's base.
         const r = lod * 4000;
         const l = Math.hypot(e.dir.x, e.dir.y) || 1, dx = e.dir.x / l, dy = e.dir.y / l;
         b.seg(e.base.x - (e.type === 'XLINE' ? dx * r : 0), e.base.y - (e.type === 'XLINE' ? dy * r : 0), 0, e.base.x + dx * r, e.base.y + dy * r, 0, 0);
-      } else tessellateEntity(e, b, ctx);
-      if (e.type === 'TEXT') {
-        // Selection shows the text's box.
-        const tb = entityBBox(e);
-        b.polyline([tb.minX, tb.minY, 0, tb.maxX, tb.minY, 0, tb.maxX, tb.maxY, 0, tb.minX, tb.maxY, 0], true);
+      } else for (const leaf of leafEntities(e)) {
+        tessellateEntity(leaf, b, ctx);
+        if (leaf.type === 'HATCH') hatchOutline(leaf, b);
+        if (leaf.type === 'TEXT') {
+          // Selection shows the text's box.
+          const tb = entityBBox(leaf);
+          b.polyline([tb.minX, tb.minY, 0, tb.maxX, tb.minY, 0, tb.maxX, tb.maxY, 0, tb.minX, tb.maxY, 0], true);
+        }
       }
     }
     if (screenDash) for (let i = 0; i < b.count; i++) b.u8[i * U8_STRIDE + 5] = LT_SCREEN_DASH;
@@ -420,10 +442,11 @@ export class CadRenderer {
 
   private rebuildChunk(c: Chunk, lod: number): void {
     const doc = this.doc!;
-    const b = this.builder, tb = this.textBuilder;
+    const b = this.builder, tb = this.textBuilder, fb = this.fillBuilder;
     b.reset(c.origin.x, c.origin.y, c.origin.z);
     tb.reset(c.origin.x, c.origin.y, c.origin.z);
-    const ctx = { layers: doc.layers, lod, isolines: (doc.sysvars.ISOLINES as number) ?? 4 };
+    fb.reset(c.origin.x, c.origin.y);
+    const ctx = { layers: doc.layers, lod, isolines: (doc.sysvars.ISOLINES as number) ?? 4, unit: patternUnit(doc.sysvars.INSUNITS) };
     const box = { minX: Infinity, minY: Infinity, minZ: 0, maxX: -Infinity, maxY: -Infinity, maxZ: 0 };
     for (const h of c.handles) {
       const e = doc.entities.get(h);
@@ -440,10 +463,16 @@ export class CadRenderer {
         box.minZ = Math.min(box.minZ, z[0]); box.maxZ = Math.max(box.maxZ, z[1]);
       }
       if (!this.isVisible(e)) continue;
-      tessellateEntity(e, b, ctx);
-      if (e.type === 'TEXT' && e.height / lod >= 2) tb.add(e, doc.layers);
+      // Block references draw their contents (nested ones too); each piece obeys its own layer.
+      for (const leaf of e.type === 'INSERT' ? leafEntities(e) : [e]) {
+        if (leaf !== e && !this.isVisible(leaf)) continue;
+        tessellateEntity(leaf, b, ctx);
+        if (hasFill(leaf)) fillEntity(fb, leaf, doc.layers, lod);
+        if (leaf.type === 'TEXT' && leaf.height / lod >= 2) tb.add(leaf, doc.layers);
+      }
     }
     this.disposeChunk(c);
+    if (fb.count) c.fill = this.addMesh(fillGeometry(fb.finish()), this.fillMat, ORDER.fill);
     if (b.count) c.lines = this.addMesh(lineGeometry(b.finish()), this.lineMat, ORDER.lines);
     if (tb.count) c.text = this.addMesh(textGeometry(tb.finish()), this.textMat, ORDER.text);
     c.box = box;
@@ -734,7 +763,7 @@ export class CadRenderer {
     s.uWorldPerPx!.value = view.scale;
     s.uHideSolidEdges!.value = st.solidEdges ? 0 : 1;
     s.uInvert7!.value = p.layout ? 1 : 0;
-    for (const m of [this.lineMat, this.gridMat, this.textMat]) m.depthTest = st.depth;
+    for (const m of [this.lineMat, this.gridMat, this.textMat, this.fillMat]) m.depthTest = st.depth;
 
     // Lights follow the camera (key light from the upper left, like a viewer's headlamp).
     const r = view.right, u = view.up, b = view.back;
@@ -751,7 +780,7 @@ export class CadRenderer {
     let visible = 0, segs = 0, glyphs = 0;
     for (const c of this.chunks.values()) {
       const on = this.chunkOnScreen(c, view);
-      for (const m of [c.lines, c.text]) {
+      for (const m of [c.lines, c.text, c.fill]) {
         if (!m) continue;
         m.visible = on;
         if (on) this.place3(m, c.origin, view.target);
