@@ -55,6 +55,19 @@ export interface PolylineEntity extends EntityBase {
   vertices: PolylineVertex[];
   closed: boolean;
   constantWidth: number;
+  /** Set on a paper-space layout viewport: the closed outline is the viewport's edge. */
+  vport?: VportMeta;
+}
+/**
+ * Layout viewport (MVIEW). The outline lives in paper space; `center` is the
+ * model point shown at the outline's centre and `scale` is paper units per
+ * model unit (1:100 with mm on both sides = 0.01).
+ */
+export interface VportMeta {
+  center: Vec2;
+  scale: number;
+  locked?: boolean;
+  off?: boolean;
 }
 /** Ellipse: majorAxis is a vector from center; ratio = minor/major; params in radians. */
 export interface EllipseEntity extends EntityBase {

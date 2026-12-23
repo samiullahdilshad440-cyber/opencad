@@ -9,7 +9,8 @@ import { MODIFY2_COMMANDS } from './modify2';
 import { SETTINGS_COMMANDS } from './settings';
 import { PRO_COMMANDS } from './pro';
 import { PRO2_COMMANDS } from './pro2';
+import { LAYOUT_COMMANDS } from './layouts';
 import type { CommandDefinition } from './types';
 
 /** Every command the core implements (the web app adds its own UI commands on top). */
-export const ALL_COMMANDS: CommandDefinition[] = [...BUILTIN_COMMANDS, ...SOLID_COMMANDS, ...ANNOTATE_COMMANDS, ...MODIFY2_COMMANDS, ...ANNOTATE2_COMMANDS, ...SETTINGS_COMMANDS, ...HATCH_COMMANDS, ...SOLIDS2_COMMANDS, ...BLOCK_COMMANDS, ...PRO_COMMANDS, ...PRO2_COMMANDS];
+export const ALL_COMMANDS: CommandDefinition[] = [...BUILTIN_COMMANDS, ...SOLID_COMMANDS, ...ANNOTATE_COMMANDS, ...MODIFY2_COMMANDS, ...ANNOTATE2_COMMANDS, ...SETTINGS_COMMANDS, ...HATCH_COMMANDS, ...SOLIDS2_COMMANDS, ...BLOCK_COMMANDS, ...PRO_COMMANDS, ...PRO2_COMMANDS, ...LAYOUT_COMMANDS];

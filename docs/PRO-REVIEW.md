@@ -22,7 +22,7 @@ I reviewed OpenCAD as a working draftsperson would use it every day: drawing, ed
 
 ## Still missing (ranked by how much a professional would miss it)
 
-1. **Real paper-space layouts.** The layout tabs show a static paper preview. There are no scaled viewports, VPORTS/MVIEW, or per-viewport layer freeze. This is the biggest remaining gap for drawings that go to print.
+1. **Layout extras.** Paper space now works (see below), but there is no per-viewport layer freeze (VPLAYER), no 3D views inside viewports, no annotative scaling, and no polygonal clipping (a non-rectangular viewport clips to its bounding box).
 2. **Plot fidelity.** Plot/PDF doesn't draw wide polylines, and there are no plot style tables (CTB) or named page setups.
 3. **Associative dimensions.** Dimensions keep their measurement, but they don't update when the geometry they measure moves (stretching both together works).
 4. **Attributes.** There are no ATTDEF or ATTEDIT, so title blocks and door tags can't hold editable fields. BURST explodes blocks only.
@@ -32,3 +32,14 @@ I reviewed OpenCAD as a working draftsperson would use it every day: drawing, ed
 8. **DWG files.** Only DXF goes in and out; DWG needs a converter.
 9. **Surfaces, meshes and 3D rendering.** 3D covers solids and booleans only.
 10. **Customisation.** Aliases can be changed for the current session only (ALIASEDIT). There is no CUI, tool palettes or macro recorder.
+
+## Paper space layouts (added after the review)
+
+- Layout tabs come from the drawing. **+** adds a layout; double-click a tab to rename it. LAYOUT New, Copy, Delete, Rename, Set and ? work from the command line.
+- The first visit to a layout creates a border, a title block (plain lines and text you can edit) and one viewport. The viewport frames the model at the largest standard scale that fits.
+- MVIEW (MV) creates viewports by corners, Fit, 2, 3 or 4, or from a closed polyline (Object). It can also turn viewports ON/OFF and Lock them. VPORTS 1/2/3/4 works on a layout.
+- Double-click inside a viewport, or use MSPACE (MS), to work in model space through it. Double-click outside or PSPACE (PS) returns to paper. The status-bar MODEL/PAPER button toggles between them.
+- Viewport scale comes from the status-bar list (metric or architectural, depending on UNITS), VPSCALE, or `ZOOM 1/100xp`. Zoom and pan inside a viewport are saved to it. A locked viewport zooms the whole sheet instead.
+- Viewports are objects on the no-plot VIEWPORTS layer. MOVE, STRETCH, COPY and ERASE work on them; SCALE scales the view with the window.
+- CHSPACE moves objects between paper and model space, rescaling them through the viewport. PAGESETUP sets each layout's paper size and orientation.
+- Plot/PDF/SVG on a layout tab plots the sheet 1:1 on its paper size, with each viewport's model content clipped to the viewport.

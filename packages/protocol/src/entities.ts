@@ -62,6 +62,7 @@ export const EntitySchema: z.ZodType<CadEntity> = z.discriminatedUnion('type', [
     ...base, type: z.literal('LWPOLYLINE'),
     vertices: z.array(z.object({ x: finite, y: finite, bulge: finite, startWidth: finite.min(0).optional(), endWidth: finite.min(0).optional() })).min(2).max(100_000),
     closed: z.boolean(), constantWidth: z.number().finite().min(0),
+    vport: z.object({ center: Vec2Schema, scale: z.number().finite().positive(), locked: z.boolean().optional(), off: z.boolean().optional() }).optional(),
   }),
   z.object({
     ...base, type: z.literal('ELLIPSE'), center: Vec2Schema, majorAxis: Vec2Schema,

@@ -8,6 +8,7 @@ import { angleOf, dist, equals, mid, polar, sub, type Vec2 } from '../math/vec';
 import { filletLines, FilletError } from '../modify/fillet';
 import { ttrCenter } from '../modify/tangent';
 import { rememberErased } from './oops';
+import { activeViewport } from '../layout/layouts';
 import { drawingGroups, expandGroups, selectByShape } from '../modify/select';
 export { drawingGroups, expandGroups } from '../modify/select';
 import { cornerPolyline } from './modify2';
@@ -1003,9 +1004,17 @@ const ZOOM: CommandDefinition = {
     const view = (mode: string, args?: unknown) => ctx.host.view?.({ type: 'zoom', mode, ...(args !== undefined && { args }) });
     /** "2x" (relative to the current view), "2xp" (paper scale, treated as relative), "2" (relative to the drawing). */
     const scaleText = (t: string): boolean => {
-      const m = /^\s*([0-9]*\.?[0-9]+)\s*(xp|x)?\s*$/i.exec(t);
-      if (!m || !(Number(m[1]) > 0)) return false;
-      view(m[2] ? 'Scale' : 'ScaleExtents', { factor: Number(m[1]) });
+      const m = /^\s*([0-9]*\.?[0-9]+)(?:\s*\/\s*([0-9]*\.?[0-9]+))?\s*(xp|x)?\s*$/i.exec(t);
+      const factor = m ? Number(m[1]) / (m[2] ? Number(m[2]) : 1) : NaN;
+      if (!m || !(factor > 0) || !Number.isFinite(factor)) return false;
+      // nXP inside a layout viewport sets the viewport scale (paper units per model unit).
+      const vp = m[3]?.toLowerCase() === 'xp' ? activeViewport(ctx.doc) : null;
+      if (vp) {
+        if (vp.vport.locked) { ctx.print('The viewport is locked.'); return true; }
+        ctx.doc.modifyEntity(vp.handle, (e) => (e.type === 'LWPOLYLINE' && e.vport ? { ...e, vport: { ...e.vport, scale: factor } } : e));
+        return true;
+      }
+      view(m[3] ? 'Scale' : 'ScaleExtents', { factor });
       return true;
     };
     function* windowFrom(a: Vec2): Generator<PromptRequest, void, PromptResult> {

@@ -1,5 +1,6 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from 'react';
 import type { PaperSize } from '@opencad/cad-io';
+import { getLayout } from '@opencad/cad-core';
 import {
   deleteProject, doSignIn, doSignOut, doSignUp, finishRecovery, listMembers, listProjects, listRevisions, openProject, openRecovered, reloadLatest, renameProject,
   restoreRevision, saveAsCloudProject, shareWith, startServerExport, unshare, uploadForImport, useCloud,
@@ -225,9 +226,14 @@ const ExportDialog = () => {
   const [where, setWhere] = useState<'browser' | 'server'>('browser');
   const [job, setJob] = useState<JobStatus | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // On a layout tab, SVG/PDF plot that sheet 1:1 by default (like PLOT "Layout").
+  const tab = useUi((s) => s.layout);
+  const sheet = tab !== 'Model' ? getLayout(useUi.getState().doc, tab)?.paper : undefined;
+  const [what, setWhat] = useState<'layout' | 'extents'>(sheet ? 'layout' : 'extents');
+  const plotLayout = format !== 'dxf' && sheet && what === 'layout';
   const go = async () => {
     setError(null);
-    if (where === 'browser') { exportLocal(format, { paper }); close(); return; }
+    if (where === 'browser' || plotLayout) { exportLocal(format, { paper, ...(plotLayout && { layout: tab }) }); close(); return; }
     try { await startServerExport(format, paper, setJob); } catch (e) { setError(errText(e)); }
   };
   return (
@@ -238,7 +244,14 @@ const ExportDialog = () => {
           <label key={f} className="flex items-center gap-1"><input type="radio" name="fmt" checked={format === f} onChange={() => setFormat(f)} />{f.toUpperCase()}</label>
         ))}
       </fieldset>
-      {format === 'pdf' && (
+      {format !== 'dxf' && sheet && (
+        <fieldset className="flex flex-col gap-1 mb-3">
+          <legend className="text-ink-dim text-[12px] mb-1">What to plot</legend>
+          <label className="flex items-center gap-2"><input type="radio" name="what" checked={what === 'layout'} onChange={() => setWhat('layout')} />Layout “{tab}” — {sheet.name} {sheet.w > sheet.h ? 'landscape' : 'portrait'}, 1:1</label>
+          <label className="flex items-center gap-2"><input type="radio" name="what" checked={what === 'extents'} onChange={() => setWhat('extents')} />Model extents, fit to paper</label>
+        </fieldset>
+      )}
+      {format === 'pdf' && !plotLayout && (
         <label className="flex items-center gap-2 mb-3">Paper
           <select className="bg-chrome-900 border border-chrome-500 rounded-sm px-1 h-6" value={paper} onChange={(e) => setPaper(e.target.value as PaperSize)}>
             {['A4', 'A3', 'A2', 'A1', 'A0', 'LETTER', 'TABLOID'].map((p) => <option key={p}>{p}</option>)}

@@ -37,8 +37,25 @@ export interface FrameParams {
   transparency: boolean;
   grid: boolean;
   ucs: Ucs;
-  /** Paper space: sheet + one model viewport (MVIEW). */
-  layout?: { shadow: Rect; paper: Rect; viewport: Rect; modelView: View3 };
+  /** Paper space: a sheet, its viewports onto the model, and paper-space objects. */
+  layout?: LayoutFrame;
+}
+
+/**
+ * A layout frame. All views are sized to the whole canvas; viewports are
+ * clipped to their screen rectangle, so a viewport's View3 is the model view
+ * "behind" the sheet at that viewport's scale.
+ */
+export interface LayoutFrame {
+  /** Paper units → screen (plan view). */
+  paperView: View3;
+  /** Layout name: paper-space objects with this `space` are drawn on the sheet. */
+  space: string;
+  sheet: Rect;
+  shadow: Rect;
+  viewports: { clip: Rect; view: View3 }[];
+  /** Pass that shows selection, hover and move previews: the sheet, or a viewport index. */
+  active: 'paper' | number;
 }
 
 type FaceMode = 'none' | 'depth' | 'phong' | 'gooch' | 'pbr' | 'xray';
@@ -75,6 +92,8 @@ void main() { gl_FragColor = vec4(uColor, 1.0); }`;
 
 interface Chunk {
   key: string;
+  /** "model" or a layout name. */
+  space: string;
   origin: Vec3;
   handles: Set<Handle>;
   dirty: boolean;
@@ -138,6 +157,11 @@ const fillGeometry = (d: { f32: Float32Array; u8: Uint8Array; count: number }): 
 };
 
 const v3 = (x: number, y: number, z: number): Vec3 => ({ x, y, z });
+
+const intersectRect = (a: Rect, b: Rect): Rect | null => {
+  const x0 = Math.max(a.x, b.x), y0 = Math.max(a.y, b.y), x1 = Math.min(a.x + a.w, b.x + b.w), y1 = Math.min(a.y + a.h, b.y + b.h);
+  return x1 > x0 && y1 > y0 ? { x: Math.round(x0), y: Math.round(y0), w: Math.round(x1 - x0), h: Math.round(y1 - y0) } : null;
+};
 
 export class CadRenderer {
   readonly gl: THREE.WebGLRenderer;
@@ -265,21 +289,22 @@ export class CadRenderer {
   /** Called whenever the renderer has more work queued (progressive builds). */
   onNeedFrame: () => void = () => {};
 
-  private isVisible(e: CadEntity): boolean { return this.doc!.isVisible(e); }
+  private isVisible(e: CadEntity): boolean { return this.doc!.layerVisible(e); }
 
-  private chunkKey(x: number, y: number): string {
-    return `${Math.floor(x / this.cellSize)},${Math.floor(y / this.cellSize)}`;
+  private chunkKey(space: string, x: number, y: number): string {
+    return `${space}|${Math.floor(x / this.cellSize)},${Math.floor(y / this.cellSize)}`;
   }
 
   private place(e: CadEntity): void {
-    if (e.type === 'RAY' || e.type === 'XLINE') { this.infinite.add(e.handle); this.inf.key = ''; return; }
+    if (e.type === 'RAY' || e.type === 'XLINE') { if ((e.space ?? 'model') === 'model') { this.infinite.add(e.handle); this.inf.key = ''; } return; }
     const b = this.doc!.index.bboxOf(e.handle) ?? entityBBox(e);
-    const key = this.chunkKey((b.minX + b.maxX) / 2, (b.minY + b.maxY) / 2);
+    const space = e.space ?? 'model';
+    const key = this.chunkKey(space, (b.minX + b.maxX) / 2, (b.minY + b.maxY) / 2);
     let c = this.chunks.get(key);
     if (!c) {
-      const [ix, iy] = key.split(',').map(Number) as [number, number];
+      const [ix, iy] = key.slice(key.lastIndexOf('|') + 1).split(',').map(Number) as [number, number];
       c = {
-        key, origin: v3((ix + 0.5) * this.cellSize, (iy + 0.5) * this.cellSize, 0), handles: new Set(), dirty: true, urgent: true,
+        key, space, origin: v3((ix + 0.5) * this.cellSize, (iy + 0.5) * this.cellSize, 0), handles: new Set(), dirty: true, urgent: true,
         lod: 1, segs: 0, box: { minX: Infinity, minY: Infinity, minZ: 0, maxX: -Infinity, maxY: -Infinity, maxZ: 0 }, lines: null, text: null, fill: null,
       };
       this.chunks.set(key, c);
@@ -500,10 +525,10 @@ export class CadRenderer {
   }
 
   /** Rebuild dirty chunks: urgent ones always, the rest within the frame budget. Returns true if work remains. */
-  private buildDirty(view: View3): boolean {
+  private buildDirty(view: View3, space = 'model'): boolean {
     const t0 = performance.now();
     const lod = view.scale;
-    const queue = [...this.chunks.values()].filter((c) => c.dirty);
+    const queue = [...this.chunks.values()].filter((c) => c.dirty && c.space === space);
     if (!queue.length) return false;
     queue.sort((a, b) => Number(b.urgent) - Number(a.urgent) || Number(this.chunkOnScreen(b, view)) - Number(this.chunkOnScreen(a, view)));
     let i = 0;
@@ -519,10 +544,10 @@ export class CadRenderer {
   }
 
   /** Idle LOD pass: re-tessellate visible chunks whose curves are now too coarse or too dense. */
-  private checkLod(view: View3): void {
+  private checkLod(view: View3, space = 'model'): void {
     const lod = view.scale;
     for (const c of this.chunks.values()) {
-      if (c.dirty || !this.chunkOnScreen(c, view)) continue;
+      if (c.space !== space || c.dirty || !this.chunkOnScreen(c, view)) continue;
       const ratio = c.lod / lod;
       if (ratio > 2 || (ratio < 0.25 && c.segs > 2000)) c.dirty = true;
     }
@@ -589,7 +614,7 @@ export class CadRenderer {
       const old = this.solids.get(h);
       if (old) { this.scene.remove(old); this.solids.delete(h); }
       const e = doc.entities.get(h);
-      if (!e || e.type !== '3DSOLID' || !this.isVisible(e)) continue;
+      if (!e || e.type !== '3DSOLID' || !this.isVisible(e) || (e.space ?? 'model') !== 'model') continue;
       const c = effectiveColor(e, doc.layers);
       const mesh = this.addMesh(this.faceGeometry(e.shape), this.faceMaterial(mode, colorRgb(c), isAci7(c)), ORDER.faces);
       mesh.userData.solid = e;
@@ -739,34 +764,41 @@ export class CadRenderer {
   render(p: FrameParams): boolean {
     if (!this.doc) return false;
     const t0 = performance.now();
-    const view = p.layout ? p.layout.modelView : p.view;
-    const st = STYLES[p.layout ? '2dwireframe' : p.style];
-    const q = view.q;
-    const key = `${view.target.x},${view.target.y},${view.target.z},${q.x},${q.y},${q.z},${q.w},${view.scale},${view.width},${view.height},${view.perspective}`;
+    const L = p.layout;
+    // The view whose zoom drives model-chunk LOD: the main view, or the first viewport on a sheet.
+    const lodView = L ? (typeof L.active === 'number' ? L.viewports[L.active]!.view : L.viewports[0]?.view ?? L.paperView) : p.view;
+    const st = STYLES[L ? '2dwireframe' : p.style];
+    const q = lodView.q;
+    const key = `${lodView.target.x},${lodView.target.y},${lodView.target.z},${q.x},${q.y},${q.z},${q.w},${lodView.scale},${lodView.width},${lodView.height},${lodView.perspective}`;
     if (key !== this.viewKey) { this.viewKey = key; this.viewChangedAt = t0; this.lodCheckPending = true; }
-    if (this.lodCheckPending && t0 - this.viewChangedAt > 150) { this.lodCheckPending = false; this.checkLod(view); }
+    if (this.lodCheckPending && t0 - this.viewChangedAt > 150) {
+      this.lodCheckPending = false;
+      this.checkLod(lodView);
+      if (L) this.checkLod(L.paperView, L.space);
+    }
 
-    let pending = this.buildDirty(view);
+    let pending = (!L || L.viewports.length) ? this.buildDirty(lodView) : false;
+    if (L) pending = this.buildDirty(L.paperView, L.space) || pending;
     this.syncSolids(st.faces, st.silhouettes);
     if (this.atlas.version !== this.atlasVersion) { this.atlasVersion = this.atlas.version; this.atlasTex.needsUpdate = true; }
 
-    const lod = view.scale;
+    // Overlays are built for the pass that shows them.
+    const overlayView = !L ? p.view : L.active === 'paper' ? L.paperView : L.viewports[L.active]!.view;
+    const lod = overlayView.scale;
     if (this.halo.dirty) { this.halo.dirty = false; this.refreshBatch(this.halo, this.halo.handles, lod, this.haloMat, ORDER.halo); }
     if (this.hoverB.dirty) { this.hoverB.dirty = false; this.refreshBatch(this.hoverB, this.hoverB.handle ? [this.hoverB.handle] : [], lod, this.hoverMat, ORDER.hover); }
     if (this.ghost.dirty) { this.ghost.dirty = false; this.refreshBatch(this.ghost, this.ghost.handles, lod, this.ghostMat, ORDER.ghost); }
 
-    // Uniforms
     const s = this.shared;
     s.uWidthScale!.value = p.lwDisplay && st.lineweights ? 1 : 0;
     s.uUseAlpha!.value = p.transparency ? 1 : 0;
     s.uLtScale!.value = (this.doc.sysvars.LTSCALE as number) || 1;
-    s.uWorldPerPx!.value = view.scale;
     s.uHideSolidEdges!.value = st.solidEdges ? 0 : 1;
-    s.uInvert7!.value = p.layout ? 1 : 0;
+    s.uInvert7!.value = L ? 1 : 0;
     for (const m of [this.lineMat, this.gridMat, this.textMat, this.fillMat]) m.depthTest = st.depth;
 
     // Lights follow the camera (key light from the upper left, like a viewer's headlamp).
-    const r = view.right, u = view.up, b = view.back;
+    const r = p.view.right, u = p.view.up, b = p.view.back;
     this.sun.position.set(b.x * 2 + u.x * 1.5 - r.x, b.y * 2 + u.y * 1.5 - r.y, b.z * 2 + u.z * 1.5 - r.z);
     this.sun.target.position.set(0, 0, 0);
     this.sun.updateMatrixWorld(); this.sun.target.updateMatrixWorld();
@@ -776,87 +808,101 @@ export class CadRenderer {
     this.hemi.intensity = gooch ? 1.6 : st.faces === 'pbr' ? 1.1 : 1.0;
     this.sun.intensity = gooch ? 1.2 : 2.2;
 
-    // Place everything relative to the view target (floating origin) and cull.
-    let visible = 0, segs = 0, glyphs = 0;
+    const gl = this.gl;
+    const W = this.width, H = this.height;
+    s.uResolution!.value.set(W, H);
+    gl.setScissorTest(false);
+    gl.setViewport(0, 0, W, H);
+    this.stats.visibleChunks = 0; this.stats.segments = 0; this.stats.glyphs = 0;
+
+    if (!L) {
+      gl.setClearColor(0x000000, 0);
+      gl.clear(true, true, false);
+      this.preparePass(p.view, 'model', true, p.grid, p.ucs, st.depth);
+      gl.render(this.scene, this.setupCamera(p.view, W, H));
+    } else {
+      const scissor = (rect: Rect) => {
+        gl.setScissorTest(true);
+        gl.setScissor(rect.x, H - rect.y - rect.h, rect.w, rect.h);
+      };
+      const fill = (rect: Rect, color: number) => { scissor(rect); gl.setClearColor(color, 1); gl.clear(true, true, false); };
+      gl.setClearColor(0x3a4048, 1);
+      gl.clear(true, true, false);
+      fill(L.shadow, 0x1d2126);
+      fill(L.sheet, 0xffffff);
+      gl.setScissorTest(false);
+      L.viewports.forEach((vp, i) => {
+        const c = intersectRect(vp.clip, L.sheet);
+        if (!c) return;
+        scissor(c);
+        gl.clear(false, true, false);
+        this.preparePass(vp.view, 'model', L.active === i, false, p.ucs, false);
+        gl.render(this.scene, this.setupCamera(vp.view, W, H));
+      });
+      gl.setScissorTest(false);
+      gl.clear(false, true, false);
+      this.preparePass(L.paperView, L.space, L.active === 'paper', false, p.ucs, false);
+      gl.render(this.scene, this.setupCamera(L.paperView, W, H));
+      gl.setClearColor(0x000000, 0);
+    }
+    this.stats.chunks = this.chunks.size;
+    this.stats.frameMs = performance.now() - t0;
+    const spaces = new Set(L ? [L.space, ...(L.viewports.length ? ['model'] : [])] : ['model']);
+    pending ||= this.lodCheckPending || [...this.chunks.values()].some((c) => c.dirty && spaces.has(c.space));
+    return pending;
+  }
+
+  /**
+   * Show only one space's chunks, placed for `view` (floating origin); solids,
+   * infinite lines and the grid belong to model space; selection/hover/ghost
+   * show in the active pass only.
+   */
+  private preparePass(view: View3, space: string, overlays: boolean, grid: boolean, ucs: Ucs, depth: boolean): void {
+    this.shared.uWorldPerPx!.value = view.scale;
+    const t = view.target;
     for (const c of this.chunks.values()) {
-      const on = this.chunkOnScreen(c, view);
+      const on = c.space === space && this.chunkOnScreen(c, view);
       for (const m of [c.lines, c.text, c.fill]) {
         if (!m) continue;
         m.visible = on;
-        if (on) this.place3(m, c.origin, view.target);
+        if (on) this.place3(m, c.origin, t);
       }
-      if (on) { visible++; segs += c.segs; glyphs += c.text ? (c.text.geometry as THREE.InstancedBufferGeometry).instanceCount : 0; }
+      if (on) { this.stats.visibleChunks++; this.stats.segments += c.segs; this.stats.glyphs += c.text ? (c.text.geometry as THREE.InstancedBufferGeometry).instanceCount : 0; }
     }
+    const model = space === 'model';
     for (const [, mesh] of this.solids) {
+      mesh.visible = model;
+      if (!model) continue;
       const e = mesh.userData.solid as SolidEntity;
-      const t = view.target;
       mesh.matrix.fromArray(e.matrix).premultiply(new THREE.Matrix4().makeTranslation(-t.x, -t.y, -t.z));
       mesh.matrixWorldNeedsUpdate = true;
     }
-
-    const showGrid = p.grid && !p.layout;
-    if (showGrid) this.buildGrid(view, p.ucs, st.depth);
+    if (grid) this.buildGrid(view, ucs, depth);
     if (this.grid.mesh) {
-      this.grid.mesh.visible = showGrid;
-      if (showGrid) this.place3(this.grid.mesh, this.grid.mesh.userData.origin as Vec3, view.target);
+      this.grid.mesh.visible = grid;
+      if (grid) this.place3(this.grid.mesh, this.grid.mesh.userData.origin as Vec3, t);
     }
-    this.buildInfinite(view);
-    if (this.inf.mesh) this.place3(this.inf.mesh, this.inf.mesh.userData.origin as Vec3, view.target);
-
+    if (model) this.buildInfinite(view);
+    if (this.inf.mesh) {
+      this.inf.mesh.visible = model;
+      if (model) this.place3(this.inf.mesh, this.inf.mesh.userData.origin as Vec3, t);
+    }
     for (const slot of [this.halo, this.hoverB] as { mesh: THREE.Mesh | null; origin: Vec3 }[]) {
       if (!slot.mesh) continue;
-      slot.mesh.visible = !p.layout;
-      this.place3(slot.mesh, slot.origin, view.target);
+      slot.mesh.visible = overlays;
+      if (overlays) this.place3(slot.mesh, slot.origin, t);
     }
     if (this.ghost.mesh) {
       const g = this.ghost;
-      g.mesh!.visible = !!g.m && !p.layout;
-      if (g.m) {
-        const t = view.target, o = g.origin;
+      g.mesh!.visible = !!g.m && overlays;
+      if (g.m && overlays) {
+        const o = g.origin;
         g.mesh!.matrix.fromArray(mat4FromAffine2(g.m, 1))
           .premultiply(new THREE.Matrix4().makeTranslation(-t.x, -t.y, -t.z))
           .multiply(new THREE.Matrix4().makeTranslation(o.x, o.y, o.z));
         g.mesh!.matrixWorldNeedsUpdate = true;
       }
     }
-
-    this.stats.chunks = this.chunks.size;
-    this.stats.visibleChunks = visible;
-    this.stats.segments = segs;
-    this.stats.glyphs = glyphs;
-
-    const gl = this.gl;
-    const W = this.width, H = this.height;
-    gl.setScissorTest(false);
-    gl.setViewport(0, 0, W, H);
-    if (p.layout) {
-      const L = p.layout;
-      const fill = (rect: Rect, color: number) => {
-        gl.setScissorTest(true);
-        gl.setScissor(rect.x, H - rect.y - rect.h, rect.w, rect.h);
-        gl.setClearColor(color, 1);
-        gl.clear(true, true, false);
-      };
-      gl.setClearColor(0x3a4048, 1);
-      gl.clear(true, true, false);
-      fill(L.shadow, 0x1d2126);
-      fill(L.paper, 0xffffff);
-      const vp = L.viewport;
-      gl.setScissor(vp.x, H - vp.y - vp.h, vp.w, vp.h);
-      gl.setViewport(vp.x, H - vp.y - vp.h, vp.w, vp.h);
-      s.uResolution!.value.set(vp.w, vp.h);
-      gl.render(this.scene, this.setupCamera(view, vp.w, vp.h));
-      gl.setScissorTest(false);
-      gl.setClearColor(0x000000, 0);
-    } else {
-      gl.setClearColor(0x000000, 0);
-      gl.clear(true, true, false);
-      s.uResolution!.value.set(W, H);
-      gl.render(this.scene, this.setupCamera(view, W, H));
-    }
-    this.stats.frameMs = performance.now() - t0;
-    pending ||= this.lodCheckPending || [...this.chunks.values()].some((c) => c.dirty);
-    return pending;
   }
 
   // ─── Queries for 3D views ─────────────────────────────────────────────────
@@ -883,7 +929,8 @@ export class CadRenderer {
     const isolines = (doc.sysvars.ISOLINES as number) ?? 4;
     let x0 = Infinity, y0 = Infinity, z0 = Infinity, x1 = -Infinity, y1 = -Infinity, z1 = -Infinity;
     for (const e of doc.entities.values()) {
-      if (e.type === 'RAY' || e.type === 'XLINE' || !this.isVisible(e)) continue;
+      // Zoom Extents fits what the user is working on: the current space only.
+      if (e.type === 'RAY' || e.type === 'XLINE' || !doc.isVisible(e)) continue;
       const b = doc.index.bboxOf(e.handle);
       if (!b) continue;
       const [a, c] = e.type === '3DSOLID' ? (this.solidZ.get(e.handle) ?? entityZRange(e, isolines)) : [0, 0];

@@ -10,7 +10,7 @@ export * from './colors';
 export * from './linetypes';
 export * from './tessellate';
 export * from './fill';
-export { CadRenderer, segHitsRect, type FrameParams, type Rect } from './CadRenderer';
+export { CadRenderer, segHitsRect, type FrameParams, type LayoutFrame, type Rect } from './CadRenderer';
 export { decodeText } from './text';
 
 import type { Vec2 } from '@opencad/cad-core';

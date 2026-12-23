@@ -1,5 +1,5 @@
 import {
-  ALL_COMMANDS, CadDocument, expandGroups, CommandEngine, type CommandDefinition, type CommandHost, type DocumentSnapshot, type EngineState, type Handle,
+  ALL_COMMANDS, CadDocument, currentTab, expandGroups, CommandEngine, type CommandDefinition, type CommandHost, type DocumentSnapshot, type EngineState, type Handle,
   type VisualStyleName,
 } from '@opencad/cad-core';
 import { create } from 'zustand';
@@ -12,7 +12,8 @@ import { applyPrefs, isPrefVar, savePref } from './prefs';
  * (cursor, coordinates, snap markers) NEVER goes through here.
  */
 export type Workspace = 'Drafting & Annotation' | '3D Modeling';
-export type LayoutName = 'Model' | 'Layout1' | 'Layout2';
+/** "Model" or a layout name (mirrors the drawing's CTAB). */
+export type LayoutName = string;
 
 export interface Toggles {
   GRIDMODE: boolean; SNAPMODE: boolean; ORTHOMODE: boolean; POLARMODE: boolean;
@@ -58,10 +59,15 @@ export interface UiState {
 export const host: CommandHost = {
   openPanel(name) {
     if (name === 'layers') useUi.getState().set('showLayers', true);
+    else if (name === 'plot') openPlotDialog();
     else if (name === 'properties') useUi.getState().set('showProperties', true);
     else useUi.getState().set('settingsPanel', name);
   },
 };
+
+/** Set by the cloud layer (keeps the store free of a cloud import cycle). */
+let openPlotDialog: () => void = () => {};
+export const setPlotDialogOpener = (fn: () => void) => { openPlotDialog = fn; };
 
 const PROPERTIES_COMMAND = { name: 'PROPERTIES', noUndo: true, *run() { host.openPanel?.('properties'); } };
 /** Viewport chrome toggles (View tab → Viewport Tools). */
@@ -122,7 +128,7 @@ const bind = (doc: CadDocument, engine: CommandEngine) => {
       docVersion: s.docVersion + 1,
       dirty: s.dirty || ops.some((o) => o.op !== 'sysvar.set'),
       ...(sel.length !== s.selection.length && { selection: sel }),
-      ...(sysvarChanged && { toggles: togglesFrom(doc, s.toggles) }),
+      ...(sysvarChanged && { toggles: togglesFrom(doc, s.toggles), layout: currentTab(doc) }),
     });
     if (sel.length !== s.selection.length) engine.selection = sel;
   });
@@ -139,7 +145,7 @@ const fresh = (doc = new CadDocument()) => {
   applyPrefs(doc);
   const engine = createEngine(doc);
   bind(doc, engine);
-  return { doc, engine };
+  return { doc, engine, layout: currentTab(doc) };
 };
 
 const initial = fresh();
@@ -155,7 +161,6 @@ export const useUi = create<UiState>((set, get) => ({
   toggles: togglesFrom(initial.doc),
   workspace: 'Drafting & Annotation',
   ribbonTab: 'Home',
-  layout: 'Model',
   showLayers: false,
   showProperties: true,
   historyExpanded: false,

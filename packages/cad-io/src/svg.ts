@@ -16,9 +16,17 @@ const hex = ([r, g, b]: [number, number, number]) => `#${[r, g, b].map((c) => c.
  */
 export const writeSvg = (snap: DocumentSnapshot, opts: PlotOptions & { title?: string } = {}): string => {
   const plot = plotList(snap, opts);
-  const upm = 1 / mmPerUnit(snap.sysvars.INSUNITS);
-  const pad = Math.max(plot.maxX - plot.minX, plot.maxY - plot.minY) * 0.02;
+  // A layout is in paper millimetres and fills its sheet exactly.
+  const upm = plot.sheet ? 1 : 1 / mmPerUnit(snap.sysvars.INSUNITS);
+  const pad = plot.sheet ? 0 : Math.max(plot.maxX - plot.minX, plot.maxY - plot.minY) * 0.02;
   const x0 = plot.minX - pad, y0 = -(plot.maxY + pad), w = plot.maxX - plot.minX + 2 * pad, h = plot.maxY - plot.minY + 2 * pad;
+  const clips = new Map<string, string>();
+  const clipAttr = (c: { minX: number; minY: number; maxX: number; maxY: number } | undefined) => {
+    if (!c) return '';
+    const k = `${c.minX},${c.minY},${c.maxX},${c.maxY}`;
+    if (!clips.has(k)) clips.set(k, `<clipPath id="vp${clips.size + 1}"><rect x="${n(c.minX)}" y="${n(-c.maxY)}" width="${n(c.maxX - c.minX)}" height="${n(c.maxY - c.minY)}"/></clipPath>`);
+    return ` clip-path="url(#vp${[...clips.keys()].indexOf(k) + 1})"`;
+  };
   const mmW = w / upm, mmH = h / upm;
   const stroke = (s: PlotStyle) =>
     `stroke="${hex(s.rgb)}" stroke-width="${n(Math.max(s.weight, 0.05) * upm)}"${s.dash.length ? ` stroke-dasharray="${s.dash.map((v) => n(Math.max(Math.abs(v), 0.05 * upm))).join(' ')}"` : ''}`;
@@ -47,15 +55,17 @@ export const writeSvg = (snap: DocumentSnapshot, opts: PlotOptions & { title?: s
           }
         }
       }
-      out.push(it.kind === 'fill' ? `<path d="${d}" fill="${hex(it.rgb)}" fill-rule="evenodd" stroke="none"/>` : `<path d="${d}" ${stroke(it)}/>`);
+      out.push(it.kind === 'fill' ? `<path d="${d}" fill="${hex(it.rgb)}" fill-rule="evenodd" stroke="none"${clipAttr(it.clip)}/>` : `<path d="${d}" ${stroke(it)}${clipAttr(it.clip)}/>`);
     } else if (it.kind === 'dot') {
-      out.push(`<circle cx="${n(it.x)}" cy="${n(-it.y)}" r="${n(Math.max(it.weight, 0.25) * upm)}" fill="${hex(it.rgb)}" stroke="none"/>`);
+      out.push(`<circle cx="${n(it.x)}" cy="${n(-it.y)}" r="${n(Math.max(it.weight, 0.25) * upm)}" fill="${hex(it.rgb)}" stroke="none"${clipAttr(it.clip)}/>`);
     } else {
       // Cap height ≈ 0.72 em for sans fonts.
       const deg = (-it.rotation * 180) / Math.PI;
-      out.push(`<text x="0" y="0" transform="translate(${n(it.x)} ${n(-it.y)}) rotate(${n(deg)})" font-family="Helvetica, Arial, sans-serif" font-size="${n(it.height / 0.72)}" fill="${hex(it.rgb)}" stroke="none">${esc(it.value)}</text>`);
+      out.push(`<text x="0" y="0" transform="translate(${n(it.x)} ${n(-it.y)}) rotate(${n(deg)})" font-family="Helvetica, Arial, sans-serif" font-size="${n(it.height / 0.72)}" fill="${hex(it.rgb)}" stroke="none"${clipAttr(it.clip)}>${esc(it.value)}</text>`);
     }
   }
-  out.push('</g>', '</svg>', '');
+  out.push('</g>');
+  if (clips.size) out.splice(4, 0, `<defs>${[...clips.values()].join('')}</defs>`);
+  out.push('</svg>', '');
   return out.join('\n');
 };

@@ -215,6 +215,7 @@ export class CadDocument {
     if (this.sysvars.CECOLOR) p.color = this.sysvars.CECOLOR as EntityProps['color'];
     if (typeof this.sysvars.CELTYPE === 'string') p.linetype = this.sysvars.CELTYPE;
     if (typeof this.sysvars.CELWEIGHT === 'number') p.lineweight = this.sysvars.CELWEIGHT;
+    p.space = this.currentSpace();
     return p;
   }
 
@@ -314,9 +315,25 @@ export class CadDocument {
     return out;
   }
 
-  isVisible(e: CadEntity): boolean {
+  /**
+   * Where new objects go and what can be seen and picked: "model", or the
+   * current layout's name when working on paper (CTAB set, not inside a
+   * viewport via MSPACE).
+   */
+  currentSpace(): string {
+    const tab = this.sysvars.CTAB;
+    return typeof tab === 'string' && tab !== 'Model' && !this.sysvars._MSPACE ? tab : 'model';
+  }
+
+  /** On a layer that is on and thawed (any space). */
+  layerVisible(e: CadEntity): boolean {
     const l = this.layers.get(e.layer);
     return !l || (l.on && !l.frozen);
+  }
+
+  /** Visible and in the current space (what the user can see and pick right now). */
+  isVisible(e: CadEntity): boolean {
+    return this.layerVisible(e) && (e.space ?? 'model') === this.currentSpace();
   }
 
   isSelectable(e: CadEntity): boolean {

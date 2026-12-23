@@ -1,18 +1,19 @@
 import {
   angleOf, applyOrtho, applyPolar, bboxAround, containsBBox, dist, entityBBox, entityDistance, formatLength, formatNumber,
+  activeViewport, currentTab, enterViewport, exitViewport, getLayout, isViewport, layoutViewports, vportBox,
   intersect, intersectsBBox, isDimension, normAngle, polar, rad2deg, resolveOsnap, segment, snapToGrid, toPrims,
   translation, ucsFromSysvars, ucsToWorld, worldToUcs,
-  type BBox, type CadDocument, type CadEntity, type CommandEngine, type Handle, type SnapCandidate, type StandardView,
+  type BBox, type ViewportEntity, type CadDocument, type CadEntity, type CommandEngine, type Handle, type SnapCandidate, type StandardView,
   type Ucs, type Vec2, type Vec3, type VisualStyleName,
 } from '@opencad/cad-core';
 import {
-  basisLookingFrom, CadRenderer, quatSlerp, standardViewQuat, STANDARD_VIEW_DIRS, View3, type Rect, type ViewSnapshot,
+  basisLookingFrom, CadRenderer, quatSlerp, type LayoutFrame, standardViewQuat, STANDARD_VIEW_DIRS, View3, type Rect, type ViewSnapshot,
 } from '@opencad/renderer';
 
 /** Everything the controller needs to know about chrome toggles (read each frame, no subscriptions). */
 export interface ViewSettings {
   osnap: boolean; otrack: boolean; dyn: boolean; lwDisplay: boolean; transparency: boolean;
-  layout: 'Model' | 'Layout1' | 'Layout2'; visualStyle: VisualStyleName;
+  layout: string; visualStyle: VisualStyleName;
 }
 
 /** Low-frequency view facts mirrored into the UI store (never from the pointer hot path). */
@@ -79,6 +80,20 @@ export class ViewController {
   renderer: CadRenderer | null = null;
   private doc!: CadDocument;
   private lastClick: { t: number; s: Vec2 } | null = null;
+  // ─── Paper space state ───
+  /** "Model", "<layout>" (on the sheet) or "<layout>|<viewport handle>" (MSPACE). */
+  private modeKey = 'Model';
+  private modelSnap: ViewSnapshot | null = null;
+  /** One paper view per layout (paper units → screen). In PSPACE `this.view` is the live one. */
+  private paperViews = new Map<string, View3>();
+  /** Sheets still at their automatic fit (refit when the window resizes, until the user zooms or pans). */
+  private paperAutoFit = new Set<string>();
+  /** Last viewport state the active MSPACE view was built from or written to. */
+  private vpSync = '';
+  private vpPending: { handle: Handle; center: Vec2; scale: number } | null = null;
+  private vpTimer = 0;
+  /** Overlay ink: white on the dark model background, near-black on paper. */
+  private ink = '#ffffff';
   private lastMiddle = 0;
   private engine!: CommandEngine;
   private offDoc: (() => void) | null = null;
@@ -202,6 +217,11 @@ export class ViewController {
     o.style.height = this.glCanvas!.style.height = `${box.height}px`;
     this.view.width = Math.max(1, box.width);
     this.view.height = Math.max(1, box.height);
+    for (const [tab, v] of this.paperViews) {
+      v.width = this.view.width; v.height = this.view.height;
+      if (this.paperAutoFit.has(tab)) { this.fitSheet(v, tab); if (this.modeKey === tab) this.view.restore(v.snapshot()); }
+    }
+    this.vpSync = '';
     this.renderer?.setSize(this.view.width, this.view.height, this.dpr);
     this.requestFrame();
   }
@@ -215,7 +235,23 @@ export class ViewController {
     const tmp = new View3();
     tmp.width = this.view.width; tmp.height = this.view.height;
     tmp.restore(from.snapshot());
-    const ext = this.renderer?.visibleExtents3() ?? this.docExtents();
+    let ext = this.renderer?.visibleExtents3() ?? this.docExtents();
+    const tab = currentTab(this.doc);
+    if (tab !== 'Model') {
+      const vp = activeViewport(this.doc);
+      if (vp) {
+        // Inside a viewport: fit the model into the viewport, not the whole window.
+        if (ext) this.fitIntoViewport(tmp, vp, ext.min, ext.max, 0.95);
+        return tmp.snapshot();
+      }
+      // On paper: the sheet plus anything drawn off it.
+      const def = getLayout(this.doc, tab)!;
+      const pad = Math.max(def.paper.w, def.paper.h) * 0.03;
+      const lo = v3(-pad, -pad), hi = v3(def.paper.w + pad, def.paper.h + pad);
+      ext = ext ? { min: v3(Math.min(lo.x, ext.min.x), Math.min(lo.y, ext.min.y)), max: v3(Math.max(hi.x, ext.max.x), Math.max(hi.y, ext.max.y)) } : { min: lo, max: hi };
+      tmp.fit(ext.min, ext.max, BOTTOM_RESERVED, 0.96);
+      return tmp.snapshot();
+    }
     if (!ext) { tmp.target = v3(150, 100); tmp.scale = 0.5; return tmp.snapshot(); }
     tmp.fit(ext.min, ext.max, BOTTOM_RESERVED);
     return tmp.snapshot();
@@ -245,7 +281,10 @@ export class ViewController {
     if (Math.abs(a.x - b.x) < 1e-12 && Math.abs(a.y - b.y) < 1e-12) return;
     this.pushView();
     this.anim = null;
-    this.view.fit(v3(Math.min(a.x, b.x), Math.min(a.y, b.y)), v3(Math.max(a.x, b.x), Math.max(a.y, b.y)), BOTTOM_RESERVED, 1);
+    const lo = v3(Math.min(a.x, b.x), Math.min(a.y, b.y)), hi = v3(Math.max(a.x, b.x), Math.max(a.y, b.y));
+    const vp = activeViewport(this.doc);
+    if (vp) this.fitIntoViewport(this.view, vp, lo, hi, 1);
+    else this.view.fit(lo, hi, BOTTOM_RESERVED, 1);
     this.viewChanged();
   }
 
@@ -329,6 +368,8 @@ export class ViewController {
 
   private viewChanged(): void {
     this.requestFrame();
+    if (this.modeKey.includes('|')) this.viewportViewChanged();
+    else if (this.modeKey !== 'Model' && !this.anim) this.paperAutoFit.delete(this.modeKey);
     if (this.cursorScreen) this.syncCursor(this.cursorScreen);
     if (!this.anim && !this.orbiting) this.emitInfo();
   }
@@ -382,7 +423,6 @@ export class ViewController {
     return { x: e.clientX - r.left, y: e.clientY - r.top };
   }
 
-  private get inModel() { return this.cb.getSettings().layout === 'Model'; }
   private ucs(): Ucs { return ucsFromSysvars(this.doc.sysvars); }
 
   /** Plan view whose screen axes are the world axes — the fast R-tree pick/select path applies. */
@@ -448,12 +488,13 @@ export class ViewController {
       }
       this.panning = s; return;
     }
-    if (!this.inModel) return;
     if (e.button === 2) { this.onRightClick(); return; }
     if (e.button !== 0) return;
     const now = performance.now(), lc = this.lastClick;
     this.lastClick = { t: now, s };
-    if (lc && now - lc.t < 450 && Math.hypot(s.x - lc.s.x, s.y - lc.s.y) < 6 && !this.engine.isActive && this.onDoubleClick(s)) { this.lastClick = null; return; }
+    const dbl = !!lc && now - lc.t < 450 && Math.hypot(s.x - lc.s.x, s.y - lc.s.y) < 6;
+    if (this.viewportClick(s, dbl)) { if (dbl) this.lastClick = null; return; }
+    if (dbl && !this.engine.isActive && this.onDoubleClick(s)) { this.lastClick = null; return; }
     this.onLeftClick(e.shiftKey);
   };
 
@@ -474,6 +515,11 @@ export class ViewController {
   /** Double-click with no command: edit text and dimensions in place (TEXTEDIT), open Properties for anything else. */
   private onDoubleClick(s: Vec2): boolean {
     const h = this.pick(s);
+    if (!h && currentTab(this.doc) !== 'Model' && !activeViewport(this.doc)) {
+      // Double-click inside a viewport on the sheet: work in its model space (MSPACE).
+      const vp = this.viewportAt(this.view.screenToPlane(s.x, s.y));
+      if (vp) { this.windowStart = null; enterViewport(this.doc, vp); return true; }
+    }
     if (!h || !this.cursorWorld) return false;
     const e = this.doc.get(h);
     if (!e) return false;
@@ -483,6 +529,7 @@ export class ViewController {
       this.engine.submitEntity(h, this.cursorWorld);
       return true;
     }
+    this.windowStart = null;
     this.cb.onSelectionChange([h]);
     this.engine.run('PROPERTIES');
     this.cb.onSelectionChange([h]);
@@ -554,7 +601,7 @@ export class ViewController {
   private updateEffective(): void {
     const w = this.cursorWorld;
     this.snap = null; this.polarInfo = null; this.hover = null; this.effective = w;
-    if (!w || !this.inModel || this.panMode || this.orbitMode) return;
+    if (!w || this.panMode || this.orbitMode) return;
     const settings = this.cb.getSettings();
     const sv = this.doc.sysvars;
 
@@ -653,7 +700,7 @@ export class ViewController {
     const dyn = this.dynEl;
     if (!dyn) return;
     const st = this.engine.state;
-    if (!this.cb.getSettings().dyn || !this.cursorScreen || !this.inModel || this.panMode || this.orbitMode) { dyn.style.display = 'none'; return; }
+    if (!this.cb.getSettings().dyn || !this.cursorScreen || this.panMode || this.orbitMode) { dyn.style.display = 'none'; return; }
     dyn.style.display = 'flex';
     dyn.style.transform = `translate(${this.cursorScreen.x + 22}px, ${this.cursorScreen.y + 22}px)`;
     const base = this.promptBase();
@@ -681,28 +728,21 @@ export class ViewController {
   private toScreen(p: Vec2, z = 0) { return this.view.worldToScreen(v3(p.x, p.y, z)); }
 
   private draw(): void {
+    this.syncMode();
     const settings = this.cb.getSettings();
-    const layout = settings.layout !== 'Model';
+    const tab = currentTab(this.doc);
+    const paper = tab !== 'Model';
     const style = settings.visualStyle;
     if (this.container) {
-      this.container.style.background = layout ? BACKGROUND.layout : style === '2dwireframe' && this.view.isPlan ? BACKGROUND['2d'] : BACKGROUND['3d'];
+      this.container.style.background = paper ? BACKGROUND.layout : style === '2dwireframe' && this.view.isPlan ? BACKGROUND['2d'] : BACKGROUND['3d'];
     }
+    this.ink = paper ? '#1a1a1a' : '#ffffff';
     const ctx = this.ctx!;
     ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
     ctx.clearRect(0, 0, this.view.width, this.view.height);
 
     const r = this.renderer;
-    if (layout) {
-      const L = this.layoutGeometry();
-      if (r) {
-        r.setHighlight([]); r.setHover(null); r.setGhost([], null);
-        if (r.render({ view: this.view, style, lwDisplay: settings.lwDisplay, transparency: settings.transparency, grid: false, ucs: this.ucs(), layout: L.frame })) this.dirty = true;
-      }
-      this.drawLayoutOverlay(ctx, L, settings);
-      this.updateCube();
-      return;
-    }
-
+    const frame = paper ? this.layoutFrame(tab) : null;
     if (r) {
       const sel = this.cb.getSelection();
       r.setHighlight(sel.length > 20000 ? [] : sel);
@@ -710,18 +750,207 @@ export class ViewController {
       this.syncGhost(r);
       const more = r.render({
         view: this.view, style, lwDisplay: settings.lwDisplay, transparency: settings.transparency,
-        grid: !!this.doc.sysvars.GRIDMODE, ucs: this.ucs(),
+        grid: !paper && !!this.doc.sysvars.GRIDMODE, ucs: this.ucs(), ...(frame && { layout: frame }),
       });
       if (more) this.dirty = true;
     }
+    if (frame) this.drawSheetOverlay(ctx, frame, tab);
+    // Inside a viewport, pointer feedback stays within it.
+    const clip = frame && typeof frame.active === 'number' ? frame.viewports[frame.active]!.clip : null;
+    ctx.save();
+    if (clip) { ctx.beginPath(); ctx.rect(clip.x, clip.y, clip.w, clip.h); ctx.clip(); }
     this.drawCollab(ctx);
     this.drawGrips(ctx);
     this.drawPreview(ctx);
+    ctx.restore();
     this.drawSelectionWindow(ctx);
     this.drawSnapMarker(ctx);
-    if (this.doc.sysvars.UCSICON !== 0) this.drawUcsIcon(ctx);
+    if (this.doc.sysvars.UCSICON !== 0 && (!paper || clip)) this.drawUcsIcon(ctx);
     this.drawCrosshair(ctx);
     this.updateCube();
+  }
+
+  // ─── Paper space ─────────────────────────────────────────────────────────
+
+  /** Paper view of a layout (created fitted to the sheet). */
+  private paperView(tab: string): View3 {
+    let v = this.paperViews.get(tab);
+    if (!v) {
+      v = new View3();
+      v.width = this.view.width; v.height = this.view.height;
+      this.fitSheet(v, tab);
+      this.paperViews.set(tab, v);
+      this.paperAutoFit.add(tab);
+    }
+    return v;
+  }
+
+  private fitSheet(v: View3, tab: string): void {
+    const def = getLayout(this.doc, tab);
+    const w = def?.paper.w ?? 420, h = def?.paper.h ?? 297, pad = Math.max(w, h) * 0.03;
+    v.fit(v3(-pad, -pad), v3(w + pad, h + pad), BOTTOM_RESERVED, 0.96);
+  }
+
+  /** The live paper view: `this.view` on the sheet, the stored one while inside a viewport. */
+  private livePaperView(tab: string): View3 { return this.modeKey === tab ? this.view : this.paperView(tab); }
+
+  private static vpKey(vp: ViewportEntity): string {
+    const b = vportBox(vp);
+    return `${b.minX},${b.minY},${b.maxX},${b.maxY},${vp.vport.center.x},${vp.vport.center.y},${vp.vport.scale}`;
+  }
+
+  /** The model view behind the sheet that a viewport shows (canvas-sized, plan). */
+  private viewportView(vp: ViewportEntity, pv: View3): View3 {
+    const b = vportBox(vp), s = vp.vport.scale;
+    const pcx = (b.minX + b.maxX) / 2, pcy = (b.minY + b.maxY) / 2;
+    const v = new View3();
+    v.width = this.view.width; v.height = this.view.height;
+    v.scale = pv.scale / s;
+    v.target = v3(vp.vport.center.x + (pv.target.x - pcx) / s, vp.vport.center.y + (pv.target.y - pcy) / s);
+    return v;
+  }
+
+  private rectOnScreen(pv: View3, b: BBox): Rect {
+    const a = pv.worldToScreen(v3(b.minX, b.minY)), c = pv.worldToScreen(v3(b.maxX, b.maxY));
+    return { x: Math.round(Math.min(a.x, c.x)), y: Math.round(Math.min(a.y, c.y)), w: Math.max(1, Math.round(Math.abs(c.x - a.x))), h: Math.max(1, Math.round(Math.abs(c.y - a.y))) };
+  }
+
+  /** Viewport (on, visible layer) under a paper point. Smallest wins when they overlap. */
+  private viewportAt(p: Vec2): ViewportEntity | null {
+    const tab = currentTab(this.doc);
+    let best: ViewportEntity | null = null, area = Infinity;
+    for (const vp of layoutViewports(this.doc, tab)) {
+      if (vp.vport.off || !this.doc.layerVisible(vp)) continue;
+      const b = vportBox(vp);
+      const a = (b.maxX - b.minX) * (b.maxY - b.minY);
+      if (p.x >= b.minX && p.x <= b.maxX && p.y >= b.minY && p.y <= b.maxY && a < area) { best = vp; area = a; }
+    }
+    return best;
+  }
+
+  /**
+   * Clicks while inside a viewport (MSPACE): a click in another viewport makes
+   * it current; a double-click outside every viewport returns to paper. Returns
+   * true when the click was used.
+   */
+  private viewportClick(s: Vec2, dbl: boolean): boolean {
+    const act = activeViewport(this.doc);
+    if (!act) return false;
+    const p = this.paperView(currentTab(this.doc)).screenToPlane(s.x, s.y);
+    const b = vportBox(act);
+    if (p.x >= b.minX && p.x <= b.maxX && p.y >= b.minY && p.y <= b.maxY) return false;
+    const other = this.viewportAt(p);
+    if (other) { this.flushViewport(); enterViewport(this.doc, other); return true; }
+    if (dbl && !this.engine.isActive) { this.flushViewport(); exitViewport(this.doc); }
+    return true;
+  }
+
+  /** Fit a model box into the active viewport's rectangle (ZOOM Extents/Window inside a viewport). */
+  private fitIntoViewport(v: View3, vp: ViewportEntity, lo: Vec3, hi: Vec3, margin: number): void {
+    const pv = this.paperView(currentTab(this.doc));
+    const r = this.rectOnScreen(pv, vportBox(vp));
+    const w = Math.max(hi.x - lo.x, 1e-9), h = Math.max(hi.y - lo.y, 1e-9);
+    v.q = { x: 0, y: 0, z: 0, w: 1 }; v.perspective = false;
+    v.scale = Math.max(w / (r.w * margin), h / (r.h * margin), 1e-12);
+    const cx = (lo.x + hi.x) / 2, cy = (lo.y + hi.y) / 2;
+    const sx = r.x + r.w / 2, sy = r.y + r.h / 2;
+    v.target = v3(cx - (sx - v.width / 2) * v.scale, cy + (sy - v.height / 2) * v.scale);
+  }
+
+  /**
+   * Keep `this.view` in step with the drawing's mode (CTAB / MSPACE / CVPORT):
+   * save the view being left, restore or build the one being entered, and
+   * follow viewport edits made by commands (VPSCALE, MOVE, undo).
+   */
+  private syncMode(): void {
+    if (!this.doc) return;
+    const tab = currentTab(this.doc);
+    const vp = activeViewport(this.doc);
+    const key = vp ? `${tab}|${vp.handle}` : tab;
+    if (key === this.modeKey) {
+      if (vp && !this.vpPending && !this.anim) {
+        const k = ViewController.vpKey(vp);
+        if (k !== this.vpSync) { this.view.restore(this.viewportView(vp, this.paperView(tab)).snapshot()); this.vpSync = k; }
+      }
+      return;
+    }
+    this.flushViewport();
+    const [oldTab, oldVp] = this.modeKey.split('|') as [string, string | undefined];
+    if (oldTab === 'Model') this.modelSnap = this.view.snapshot();
+    else if (!oldVp && getLayout(this.doc, oldTab)) this.paperView(oldTab).restore(this.view.snapshot());
+    this.modeKey = key;
+    this.anim = null;
+    this.viewHistory.length = 0;
+    this.windowStart = null;
+    if (tab === 'Model') this.view.restore(this.modelSnap ?? this.extentsSnapshot());
+    else if (!vp) this.view.restore(this.paperView(tab).snapshot());
+    else { this.view.restore(this.viewportView(vp, this.paperView(tab)).snapshot()); this.vpSync = ViewController.vpKey(vp); }
+    if (oldTab !== tab) this.cb.onSelectionChange([]);
+    if (this.cursorScreen) this.syncCursor(this.cursorScreen);
+    this.emitInfo();
+  }
+
+  /** MSPACE zoom/pan: remember the viewport's new centre and scale (written after a pause). Locked viewports move the sheet instead. */
+  private viewportViewChanged(): void {
+    const vp = activeViewport(this.doc);
+    if (!vp) return;
+    const pv = this.paperView(currentTab(this.doc));
+    const b = vportBox(vp), pcx = (b.minX + b.maxX) / 2, pcy = (b.minY + b.maxY) / 2;
+    if (vp.vport.locked) {
+      pv.scale = this.view.scale * vp.vport.scale;
+      pv.target = v3(pcx + (this.view.target.x - vp.vport.center.x) * vp.vport.scale, pcy + (this.view.target.y - vp.vport.center.y) * vp.vport.scale);
+      return;
+    }
+    const scale = pv.scale / this.view.scale;
+    const center = { x: this.view.target.x + (pcx - pv.target.x) / scale, y: this.view.target.y + (pcy - pv.target.y) / scale };
+    this.vpPending = { handle: vp.handle, center, scale };
+    this.vpSync = `${b.minX},${b.minY},${b.maxX},${b.maxY},${center.x},${center.y},${scale}`;
+    clearTimeout(this.vpTimer);
+    this.vpTimer = window.setTimeout(() => this.flushViewport(), 350);
+  }
+
+  /** Write a pending MSPACE zoom/pan to the viewport object. */
+  private flushViewport(): void {
+    clearTimeout(this.vpTimer);
+    const p = this.vpPending;
+    this.vpPending = null;
+    if (!p) return;
+    const e = this.doc.get(p.handle);
+    if (!isViewport(e)) return;
+    try {
+      this.doc.modifyEntity(p.handle, (x) => (isViewport(x) ? { ...x, vport: { ...x.vport, center: p.center, scale: p.scale } } : x));
+    } catch { /* locked layer: the view just isn't saved */ }
+  }
+
+  private layoutFrame(tab: string): LayoutFrame {
+    const pv = this.livePaperView(tab);
+    const def = getLayout(this.doc, tab)!;
+    const sheet = this.rectOnScreen(pv, { minX: 0, minY: 0, maxX: def.paper.w, maxY: def.paper.h });
+    const act = activeViewport(this.doc);
+    const viewports: LayoutFrame['viewports'] = [];
+    let active: LayoutFrame['active'] = 'paper';
+    for (const vp of layoutViewports(this.doc, tab)) {
+      if (vp.vport.off || !this.doc.layerVisible(vp)) continue;
+      if (act && vp.handle === act.handle) active = viewports.length;
+      viewports.push({ clip: this.rectOnScreen(pv, vportBox(vp)), view: act && vp.handle === act.handle ? this.view : this.viewportView(vp, pv) });
+    }
+    return { paperView: pv, space: tab, sheet, shadow: { ...sheet, x: sheet.x + 4, y: sheet.y + 4 }, viewports, active };
+  }
+
+  /** Printable-area outline on the sheet and the active viewport's heavy border. */
+  private drawSheetOverlay(ctx: CanvasRenderingContext2D, f: LayoutFrame, tab: string): void {
+    const def = getLayout(this.doc, tab)!;
+    const pr = this.rectOnScreen(f.paperView, { minX: 10, minY: 10, maxX: def.paper.w - 10, maxY: def.paper.h - 10 });
+    ctx.save();
+    ctx.strokeStyle = 'rgba(0,0,0,0.35)'; ctx.lineWidth = 1; ctx.setLineDash([4, 3]);
+    ctx.strokeRect(pr.x + 0.5, pr.y + 0.5, pr.w, pr.h);
+    ctx.setLineDash([]);
+    if (typeof f.active === 'number') {
+      const c = f.viewports[f.active]!.clip;
+      ctx.strokeStyle = '#2f80ed'; ctx.lineWidth = 3;
+      ctx.strokeRect(c.x, c.y, c.w, c.h);
+    }
+    ctx.restore();
   }
 
   /** MOVE/COPY drag the selection along as a GPU ghost (no re-tessellation per mouse move). */
@@ -799,7 +1028,7 @@ export class ViewController {
     const a = this.toScreen(base), b = this.toScreen(p);
     if (!a.visible || !b.visible) return;
     ctx.save();
-    ctx.strokeStyle = '#ffffff';
+    ctx.strokeStyle = this.ink;
     ctx.lineWidth = 1;
     ctx.beginPath();
     const msg = this.engine.state.prompt?.message ?? '';
@@ -938,10 +1167,11 @@ export class ViewController {
       ctx.moveTo(x + d.x * g, y + d.y * g); ctx.lineTo(x + d.x * size, y + d.y * size);
       ctx.stroke();
     };
-    arm(axes.x, plan ? COLORS.crosshair : '#f08080', crossSize);
-    arm(axes.y, plan ? COLORS.crosshair : '#80e090', crossSize);
+    const hair = currentTab(this.doc) === 'Model' ? COLORS.crosshair : this.ink;
+    arm(axes.x, plan ? hair : '#f08080', crossSize);
+    arm(axes.y, plan ? hair : '#80e090', crossSize);
     if (!plan) arm(axes.z, '#80a8ff', crossSize * 0.6);
-    ctx.strokeStyle = COLORS.crosshair;
+    ctx.strokeStyle = hair;
     const t = this.engine.state.prompt?.type;
     if (selectMode && (this.engine.state.command === null || t === 'select' || t === 'entity')) {
       ctx.strokeRect(x - pick, y - pick, pick * 2, pick * 2);
@@ -1004,44 +1234,6 @@ export class ViewController {
     this.viewChanged();
   }
 
-  // ─── Paper space ─────────────────────────────────────────────────────────
-
-  private layoutGeometry() {
-    const { width, height } = this.view;
-    const sheetW = 420, sheetH = 297;
-    const usableH = height - BOTTOM_RESERVED;
-    const k = Math.max(0.1, Math.min((width - 80) / sheetW, (usableH - 40) / sheetH));
-    const sx = Math.round((width - sheetW * k) / 2), sy = Math.round((usableH - sheetH * k) / 2);
-    const paper: Rect = { x: sx, y: sy, w: Math.round(sheetW * k), h: Math.round(sheetH * k) };
-    const shadow: Rect = { ...paper, x: sx + 5, y: sy + 5 };
-    const viewport: Rect = { x: Math.round(sx + 20 * k), y: Math.round(sy + 20 * k), w: Math.max(1, Math.round((sheetW - 40) * k)), h: Math.max(1, Math.round((sheetH - 70) * k)) };
-    const modelView = new View3();
-    modelView.width = viewport.w; modelView.height = viewport.h;
-    const ext = this.renderer?.visibleExtents3() ?? this.docExtents();
-    if (ext) modelView.fit(ext.min, ext.max, 0, 0.9);
-    return { k, sx, sy, sheetW, sheetH, frame: { shadow, paper, viewport, modelView } };
-  }
-
-  private drawLayoutOverlay(ctx: CanvasRenderingContext2D, L: ReturnType<ViewController['layoutGeometry']>, s: ViewSettings): void {
-    const { k, sx, sy, sheetW, sheetH } = L;
-    if (!this.renderer) {
-      ctx.fillStyle = '#ffffff'; ctx.fillRect(sx, sy, sheetW * k, sheetH * k);
-    }
-    // Printable area + title block (original layout, ISO 7200-style fields).
-    ctx.strokeStyle = '#000'; ctx.lineWidth = 1; ctx.setLineDash([4, 3]);
-    ctx.strokeRect(sx + 10 * k, sy + 10 * k, (sheetW - 20) * k, (sheetH - 20) * k);
-    ctx.setLineDash([]);
-    const tbW = 180 * k, tbH = 36 * k, tbX = sx + (sheetW - 10) * k - tbW, tbY = sy + (sheetH - 10) * k - tbH;
-    ctx.strokeRect(tbX, tbY, tbW, tbH);
-    ctx.beginPath(); ctx.moveTo(tbX, tbY + tbH / 2); ctx.lineTo(tbX + tbW, tbY + tbH / 2); ctx.moveTo(tbX + tbW * 0.6, tbY); ctx.lineTo(tbX + tbW * 0.6, tbY + tbH); ctx.stroke();
-    ctx.fillStyle = '#000'; ctx.font = `${Math.max(8, 4 * k)}px "Segoe UI", sans-serif`;
-    ctx.fillText(useTitle(), tbX + 4 * k, tbY + tbH / 2 - 5 * k);
-    ctx.fillText(`${s.layout} · ISO A3 · Scale to fit`, tbX + 4 * k, tbY + tbH - 5 * k);
-    ctx.fillText('OpenCAD', tbX + tbW * 0.6 + 4 * k, tbY + tbH / 2 - 5 * k);
-    const v = L.frame.viewport;
-    ctx.strokeRect(v.x + 0.5, v.y + 0.5, v.w, v.h);
-    this.overlay!.style.cursor = 'default';
-  }
 }
 
 let titleGetter: () => string = () => 'Drawing1';

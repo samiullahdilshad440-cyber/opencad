@@ -42,11 +42,13 @@ export const writePdf = (snap: DocumentSnapshot, opts: PdfOptions = {}): string 
   const plot = plotList(snap, opts);
   const [pw, ph] = PAPER_SIZES[opts.paper ?? 'A3'];
   const landscape = (opts.orientation ?? 'landscape') === 'landscape';
-  const W = (landscape ? ph : pw) * PT, H = (landscape ? pw : ph) * PT;
+  let W = (landscape ? ph : pw) * PT, H = (landscape ? pw : ph) * PT;
   const m = (opts.margin ?? 10) * PT;
   const dw = plot.maxX - plot.minX, dh = plot.maxY - plot.minY;
-  const s = Math.min((W - 2 * m) / dw, (H - 2 * m) / dh); // pt per drawing unit
-  const ox = (W - dw * s) / 2 - plot.minX * s, oy = (H - dh * s) / 2 - plot.minY * s;
+  let s = Math.min((W - 2 * m) / dw, (H - 2 * m) / dh); // pt per drawing unit
+  let ox = (W - dw * s) / 2 - plot.minX * s, oy = (H - dh * s) / 2 - plot.minY * s;
+  // A layout plots 1:1 on its own sheet (paper units are mm).
+  if (plot.sheet) { W = plot.sheet.w * PT; H = plot.sheet.h * PT; s = PT; ox = 0; oy = 0; }
   const X = (x: number) => f(ox + x * s), Y = (y: number) => f(oy + y * s);
 
   const c: string[] = ['1 J 1 j'];
@@ -61,7 +63,18 @@ export const writePdf = (snap: DocumentSnapshot, opts: PdfOptions = {}): string 
     if (d !== lastDash) { c.push(d); lastDash = d; }
   };
 
+  // Viewport clipping: q … re W n … Q (restoring the state resets the cached stroke style too).
+  let clipKey = '';
+  const setClip = (c: { minX: number; minY: number; maxX: number; maxY: number } | undefined) => {
+    const k = c ? `${c.minX},${c.minY},${c.maxX},${c.maxY}` : '';
+    if (k === clipKey) return;
+    if (clipKey) { c0.push('Q'); lastStroke = lastWidth = lastDash = ''; }
+    clipKey = k;
+    if (c) c0.push(`q ${X(c.minX)} ${Y(c.minY)} ${f((c.maxX - c.minX) * s)} ${f((c.maxY - c.minY) * s)} re W n`);
+  };
+  const c0 = c;
   for (const it of plot.items) {
+    setClip(it.clip);
     style(it.rgb, it.weight, it.kind === 'path' ? it.dash : []);
     if (it.kind === 'path' || it.kind === 'fill') {
       const ops: string[] = [];
@@ -82,6 +95,7 @@ export const writePdf = (snap: DocumentSnapshot, opts: PdfOptions = {}): string 
     }
   }
 
+  setClip(undefined);
   const content = c.join('\n');
   const objects = [
     '<< /Type /Catalog /Pages 2 0 R >>',

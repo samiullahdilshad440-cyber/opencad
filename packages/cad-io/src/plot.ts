@@ -1,6 +1,7 @@
 import {
   colorRgb, effectiveColor, effectiveLineweight, effectiveLinetype, entityBBox, hatchRings, hatchSegments, INFINITE_EXTENT, leafEntities, linetypePattern,
-  normAngle, patternUnit, toPrims, type CadEntity, type DocumentSnapshot, type Layer,
+  normAngle, patternUnit, toPrims, transformEntity, viewportAffine, viewportModelWindow, vportBox, DEFAULT_PAPER,
+  type BBox, type CadEntity, type DocumentSnapshot, type Layer, type LayoutDef, type ViewportEntity,
 } from '@opencad/cad-core';
 
 /**
@@ -16,18 +17,26 @@ export type PathCmd =
   | { t: 'Z' };
 
 export interface PlotStyle { rgb: [number, number, number]; /** mm */ weight: number; /** world units, LTSCALE applied */ dash: number[] }
-export type PlotItem =
+/** `clip`: draw only inside this rectangle (model seen through a layout viewport). */
+export type PlotItem = (
   | ({ kind: 'path'; cmds: PathCmd[] } & PlotStyle)
   /** Even-odd filled area (SOLID / gradient hatches; gradients plot as their first colour). */
   | ({ kind: 'fill'; cmds: PathCmd[] } & PlotStyle)
   | ({ kind: 'dot'; x: number; y: number } & PlotStyle)
-  | ({ kind: 'text'; x: number; y: number; height: number; rotation: number; value: string } & PlotStyle);
+  | ({ kind: 'text'; x: number; y: number; height: number; rotation: number; value: string } & PlotStyle)
+) & { clip?: BBox };
 
-export interface PlotList { items: PlotItem[]; minX: number; minY: number; maxX: number; maxY: number }
+export interface PlotList {
+  items: PlotItem[]; minX: number; minY: number; maxX: number; maxY: number;
+  /** Set when plotting a layout: the sheet in mm, plotted 1:1. */
+  sheet?: { name: string; w: number; h: number };
+}
 
 export interface PlotOptions {
   /** Print everything black (AutoCAD's monochrome.ctb). */
   monochrome?: boolean;
+  /** Plot this layout (sheet at 1:1, viewports clipped) instead of the model extents. */
+  layout?: string;
 }
 
 /** %%d / %%p / %%c control codes → characters. */
@@ -111,8 +120,72 @@ export const entityPath = (e: CadEntity, clip: { minX: number; minY: number; max
 const ringsPath = (rings: { x: number; y: number }[][]): PathCmd[] =>
   rings.flatMap((r) => [{ t: 'M' as const, x: r[0]!.x, y: r[0]!.y }, ...r.slice(1).map((p) => ({ t: 'L' as const, x: p.x, y: p.y })), { t: 'Z' as const }]);
 
+/** Plot items for already-filtered leaf entities. */
+const emitItems = (
+  snap: DocumentSnapshot, ents: CadEntity[], layers: Map<string, Layer>, opts: PlotOptions,
+  clip: { minX: number; minY: number; maxX: number; maxY: number }, items: PlotItem[], itemClip?: BBox,
+): void => {
+  const ltscale = Number(snap.sysvars.LTSCALE) || 1;
+  for (const e of ents) {
+    const style: PlotStyle = {
+      rgb: paperRgb(colorRgb(effectiveColor(e, layers)), !!opts.monochrome),
+      weight: effectiveLineweight(e, layers) / 100,
+      dash: linetypePattern(effectiveLinetype(e, layers)).map((v) => v * ltscale),
+    };
+    if (e.type === 'HATCH') {
+      if (e.pattern === 'SOLID' || e.gradient) items.push({ ...(itemClip && { clip: itemClip }), kind: 'fill', cmds: ringsPath(hatchRings(e)), ...style, dash: [] });
+      else {
+        const segs = hatchSegments(e, hatchRings(e), patternUnit(snap.sysvars.INSUNITS)) ?? [];
+        const cmds: PathCmd[] = [];
+        for (let i = 0; i < segs.length; i += 4) cmds.push({ t: 'M', x: segs[i]!, y: segs[i + 1]! }, { t: 'L', x: segs[i + 2]!, y: segs[i + 3]! });
+        if (cmds.length) items.push({ ...(itemClip && { clip: itemClip }), kind: 'path', cmds, ...style, dash: [] });
+      }
+    } else if (e.type === 'POINT') items.push({ ...(itemClip && { clip: itemClip }), kind: 'dot', x: e.position.x, y: e.position.y, ...style });
+    else if (e.type === 'TEXT') {
+      const value = decodeControlCodes(e.value);
+      if (value.trim()) items.push({ ...(itemClip && { clip: itemClip }), kind: 'text', x: e.position.x, y: e.position.y, height: e.height, rotation: e.rotation, value, ...style });
+    } else {
+      const cmds = entityPath(e, clip);
+      if (cmds.length) items.push({ ...(itemClip && { clip: itemClip }), kind: 'path', cmds, ...style });
+    }
+  }
+};
+
+const plotLayers = (snap: DocumentSnapshot) => new Map(snap.layers.map((l) => [l.name, l]));
+const leaves = (e: CadEntity, layers: Map<string, Layer>) =>
+  e.type === 'INSERT' ? leafEntities(e).filter((k) => visibleLayer(layers.get(k.layer))) : [e];
+
+/**
+ * A layout plotted at 1:1 on its sheet: paper-space objects, plus the model
+ * seen through each viewport (scaled onto the sheet and clipped to the
+ * viewport). Viewport edges plot only if their layer plots (VIEWPORTS doesn't).
+ */
+const layoutPlotList = (snap: DocumentSnapshot, layout: string, opts: PlotOptions): PlotList => {
+  const layers = plotLayers(snap);
+  const list = Array.isArray(snap.sysvars._LAYOUTS) ? (snap.sysvars._LAYOUTS as LayoutDef[]) : [];
+  const paper = list.find((l) => l.name === layout)?.paper ?? DEFAULT_PAPER;
+  const items: PlotItem[] = [];
+  const shown = (l: Layer | undefined) => !l || (l.on && !l.frozen);
+  const vps = snap.entities.filter((e): e is ViewportEntity => e.type === 'LWPOLYLINE' && !!e.vport && e.space === layout && !e.vport.off && shown(layers.get(e.layer)));
+  const model = snap.entities.filter((e) => (e.space ?? 'model') === 'model' && visibleLayer(layers.get(e.layer)));
+  for (const vp of vps) {
+    const win = viewportModelWindow(vp), box = vportBox(vp), m = viewportAffine(vp);
+    const inside = model.filter((e) => {
+      if (e.type === 'XLINE' || e.type === 'RAY') return true;
+      const b = entityBBox(e);
+      return b.maxX >= win.minX && b.minX <= win.maxX && b.maxY >= win.minY && b.minY <= win.maxY;
+    });
+    const placed = inside.flatMap((e) => leaves(e, layers)).map((e) => transformEntity(e, m));
+    emitItems(snap, placed, layers, opts, box, items, box);
+  }
+  const paperEnts = snap.entities.filter((e) => e.space === layout && visibleLayer(layers.get(e.layer))).flatMap((e) => leaves(e, layers));
+  emitItems(snap, paperEnts, layers, opts, { minX: 0, minY: 0, maxX: paper.w, maxY: paper.h }, items);
+  return { items, minX: 0, minY: 0, maxX: paper.w, maxY: paper.h, sheet: { name: paper.name, w: paper.w, h: paper.h } };
+};
+
 export const plotList = (snap: DocumentSnapshot, opts: PlotOptions = {}): PlotList => {
-  const layers = new Map(snap.layers.map((l) => [l.name, l]));
+  if (opts.layout && opts.layout !== 'Model') return layoutPlotList(snap, opts.layout, opts);
+  const layers = plotLayers(snap);
   // Block references plot their contents; each piece obeys its own layer's visibility.
   const ents = snap.entities
     .filter((e) => (e.space ?? 'model') === 'model' && visibleLayer(layers.get(e.layer)))
@@ -126,32 +199,8 @@ export const plotList = (snap: DocumentSnapshot, opts: PlotOptions = {}): PlotLi
   if (!(minX <= maxX)) { minX = 0; minY = 0; maxX = 100; maxY = 100; }
   if (maxX - minX < 1e-9) { minX -= 1; maxX += 1; }
   if (maxY - minY < 1e-9) { minY -= 1; maxY += 1; }
-  const clip = { minX, minY, maxX, maxY };
-  const ltscale = Number(snap.sysvars.LTSCALE) || 1;
   const items: PlotItem[] = [];
-  for (const e of ents) {
-    const style: PlotStyle = {
-      rgb: paperRgb(colorRgb(effectiveColor(e, layers)), !!opts.monochrome),
-      weight: effectiveLineweight(e, layers) / 100,
-      dash: linetypePattern(effectiveLinetype(e, layers)).map((v) => v * ltscale),
-    };
-    if (e.type === 'HATCH') {
-      if (e.pattern === 'SOLID' || e.gradient) items.push({ kind: 'fill', cmds: ringsPath(hatchRings(e)), ...style, dash: [] });
-      else {
-        const segs = hatchSegments(e, hatchRings(e), patternUnit(snap.sysvars.INSUNITS)) ?? [];
-        const cmds: PathCmd[] = [];
-        for (let i = 0; i < segs.length; i += 4) cmds.push({ t: 'M', x: segs[i]!, y: segs[i + 1]! }, { t: 'L', x: segs[i + 2]!, y: segs[i + 3]! });
-        if (cmds.length) items.push({ kind: 'path', cmds, ...style, dash: [] });
-      }
-    } else if (e.type === 'POINT') items.push({ kind: 'dot', x: e.position.x, y: e.position.y, ...style });
-    else if (e.type === 'TEXT') {
-      const value = decodeControlCodes(e.value);
-      if (value.trim()) items.push({ kind: 'text', x: e.position.x, y: e.position.y, height: e.height, rotation: e.rotation, value, ...style });
-    } else {
-      const cmds = entityPath(e, clip);
-      if (cmds.length) items.push({ kind: 'path', cmds, ...style });
-    }
-  }
+  emitItems(snap, ents, layers, opts, { minX, minY, maxX, maxY }, items);
   return { items, minX, minY, maxX, maxY };
 };
 

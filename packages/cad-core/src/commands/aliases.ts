@@ -5,6 +5,7 @@
  */
 export const DEFAULT_ALIASES: Readonly<Record<string, string>> = {
   // Draw
+  MV: 'MVIEW', MS: 'MSPACE', PS: 'PSPACE', LO: 'LAYOUT',
   L: 'LINE', XL: 'XLINE', PL: 'PLINE', '3P': '3DPOLY', POL: 'POLYGON', REC: 'RECTANG',
   A: 'ARC', C: 'CIRCLE', EL: 'ELLIPSE', SPL: 'SPLINE', PO: 'POINT', DO: 'DONUT',
   H: 'HATCH', GD: 'GRADIENT', REG: 'REGION', BO: 'BOUNDARY', T: 'MTEXT', MT: 'MTEXT', DT: 'TEXT',

@@ -16,7 +16,7 @@ const download = (data: BlobPart, type: string, name: string) => {
 
 const baseName = () => useUi.getState().fileName.replace(/\.(ocad|dxf)$/i, '') || 'drawing';
 
-export const exportLocal = (format: 'dxf' | 'svg' | 'pdf', opts: { paper?: PaperSize; monochrome?: boolean } = {}) => {
+export const exportLocal = (format: 'dxf' | 'svg' | 'pdf', opts: { paper?: PaperSize; monochrome?: boolean; layout?: string } = {}) => {
   const { doc, engine } = useUi.getState();
   const snap = doc.toJSON();
   const name = `${baseName()}.${format}`;
@@ -24,13 +24,13 @@ export const exportLocal = (format: 'dxf' | 'svg' | 'pdf', opts: { paper?: Paper
     const r = writeDxf(snap);
     download(r.text, 'application/dxf', name);
     for (const w of r.warnings) engine.print(`DXFOUT: ${w}`);
-  } else if (format === 'svg') download(writeSvg(snap, { title: baseName() }), 'image/svg+xml', name);
+  } else if (format === 'svg') download(writeSvg(snap, { title: baseName(), ...(opts.layout && { layout: opts.layout }) }), 'image/svg+xml', name);
   else {
-    const pdf = writePdf(snap, { title: baseName(), paper: opts.paper ?? 'A3', monochrome: opts.monochrome ?? true });
+    const pdf = writePdf(snap, { title: baseName(), paper: opts.paper ?? 'A3', monochrome: opts.monochrome ?? true, ...(opts.layout && { layout: opts.layout }) });
     // The writer emits pure ASCII, so a byte-per-char copy is exact.
     download(Uint8Array.from(pdf, (c: string) => c.charCodeAt(0)), 'application/pdf', name);
   }
-  engine.print(`Exported ${name} (${snap.entities.length} objects).`);
+  engine.print(`Exported ${name}${opts.layout ? ` (layout ${opts.layout}, 1:1)` : ` (${snap.entities.length} objects)`}.`);
 };
 
 export const MAX_LOCAL_DXF = 100 * 1024 * 1024;

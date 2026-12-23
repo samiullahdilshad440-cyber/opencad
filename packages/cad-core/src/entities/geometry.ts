@@ -224,6 +224,8 @@ export const transformEntity = <T extends CadEntity>(e: T, m: Affine2): T => {
         ...(v.endWidth !== undefined && { endWidth: v.endWidth * s }),
       }));
       out.constantWidth *= s;
+      // Moving a viewport moves the window, not the model behind it; scaling it scales the view with it.
+      if (out.vport && Math.abs(s - 1) > 1e-12) out.vport = { ...out.vport, scale: out.vport.scale * s };
       break;
     case 'ELLIPSE': {
       out.center = apply(m, out.center);
