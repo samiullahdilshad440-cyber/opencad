@@ -26,6 +26,9 @@ export const DEFAULT_ALIASES: Readonly<Record<string, string>> = {
   // 3D
   EXT: 'EXTRUDE', REV: 'REVOLVE', UNI: 'UNION', SU: 'SUBTRACT', IN: 'INTERSECT', CYL: 'CYLINDER',
   PRESSPULL: 'PRESSPULL',
+  // Professional tools
+  AL: 'ALIGN', COL: 'COLOR', DBA: 'DIMBASELINE', DCO: 'DIMCONTINUE', ED: 'TEXTEDIT',
+  G: 'GROUP', LIM: 'LIMITS', QSE: 'QSELECT', OV: 'OVERKILL', REVC: 'REVCLOUD',
 };
 
 /**
@@ -54,6 +57,11 @@ export class AliasRegistry {
     for (const c of commands) this.commands.add(c.toUpperCase());
     for (const [a, c] of Object.entries(aliases)) this.setAlias(a, c);
   }
+
+  removeAlias(alias: string): void { this.aliases.delete(alias.toUpperCase()); }
+
+  /** All aliases, sorted (ALIASEDIT List). */
+  list(): [string, string][] { return [...this.aliases.entries()].sort((a, b) => a[0].localeCompare(b[0])); }
 
   setAlias(alias: string, command: string): void {
     const c = command.toUpperCase();

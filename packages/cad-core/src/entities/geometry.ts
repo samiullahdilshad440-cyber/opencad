@@ -242,6 +242,13 @@ export const transformEntity = <T extends CadEntity>(e: T, m: Affine2): T => {
       out.position = apply(m, out.position);
       out.xAxis = applyDir(m, out.xAxis);
       out.yAxis = applyDir(m, out.yAxis);
+      if (out.dim) {
+        const d = { ...out.dim };
+        if (d.p1) d.p1 = apply(m, d.p1);
+        if (d.p2) d.p2 = apply(m, d.p2);
+        if (d.loc) d.loc = apply(m, d.loc);
+        out.dim = d;
+      }
       break;
     case 'TEXT': {
       // MIRRTEXT=0 behaviour: text stays readable; only its insertion point is reflected.

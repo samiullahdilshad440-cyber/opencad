@@ -37,6 +37,16 @@ const MODIFY: RibbonPanel = {
     T('STRETCH', 'Stretch', 'stretch', 'small', 'S'), T('SCALE', 'Scale', 'scale', 'small', 'SC'), T('ARRAY', 'Array', 'array', 'small', 'AR'),
     T('ERASE', 'Erase', 'erase', 'small', 'E'), T('EXPLODE', 'Explode', 'explode', 'small', 'X'), T('OFFSET', 'Offset', 'offset', 'small', 'O'),
     T('EXTEND', 'Extend', 'extend', 'small', 'EX'), T('CHAMFER', 'Chamfer', 'chamfer', 'small', 'CHA'), T('JOIN', 'Join', 'join', 'small', 'J'),
+    T('ALIGN', 'Align', 'align', 'small', 'AL'), T('BREAK', 'Break', 'trim', 'small', 'BR'), T('OVERKILL', 'Delete Duplicates', 'cleanup', 'small'),
+  ],
+};
+
+const LAYER_TOOLS: RibbonPanel = {
+  title: 'Layer Tools',
+  tools: [
+    T('LAYISO', 'Isolate', 'layers', 'small'), T('LAYUNISO', 'Unisolate', 'layers', 'small'), T('LAYOFF', 'Off', 'layers', 'small'),
+    T('LAYFRZ', 'Freeze', 'layers', 'small'), T('LAYON', 'Turn All On', 'layers', 'small'), T('LAYTHW', 'Thaw All', 'layers', 'small'),
+    T('LAYMCUR', 'Make Current', 'layers', 'small'), T('LAYMCH', 'Match Layer', 'layers', 'small'), T('LAYLCK', 'Lock', 'layers', 'small'),
   ],
 };
 
@@ -56,33 +66,29 @@ const CLIP: RibbonPanel = { title: 'Clipboard', tools: [T('PASTECLIP', 'Paste', 
 const VIEW_NAV: RibbonPanel = { title: 'Navigate', tools: [T('ZOOM', 'Zoom', 'zoomWin', 'large'), T('PAN', 'Pan', 'pan', 'small'), T('3DORBIT', 'Orbit', 'orbit', 'small', '3DO')] };
 
 const DRAFTING: RibbonTab[] = [
-  { name: 'Home', panels: [DRAW_2D, MODIFY, ANNOTATION, { title: 'Layers', custom: 'layers' }, BLOCK, { title: 'Properties', custom: 'properties' }, UTIL, CLIP, { title: 'View', custom: 'view' }] },
+  { name: 'Home', panels: [DRAW_2D, MODIFY, ANNOTATION, { title: 'Layers', custom: 'layers' }, LAYER_TOOLS, BLOCK, { title: 'Properties', custom: 'properties' }, UTIL, CLIP, { title: 'View', custom: 'view' }] },
   { name: 'Insert', panels: [
     { title: 'Block', tools: [T('INSERT', 'Insert', 'insert', 'large'), T('BLOCK', 'Create Block', 'block', 'large'), T('BEDIT', 'Block Editor', 'bedit', 'small')] },
     { title: 'Reference', tools: [T('XREF', 'Attach', 'import', 'large'), T('XREF', 'Clip', 'boundary', 'small')] },
     { title: 'Import', tools: [T('DXFIN', 'Import DXF', 'import', 'large'), T('OPEN', 'PDF Import', 'import', 'small')] },
   ] },
   { name: 'Annotate', panels: [
-    { title: 'Text', tools: [T('MTEXT', 'Multiline Text', 'mtext', 'large'), T('TEXT', 'Single Line', 'text', 'small'), T('STYLE', 'Text Style', 'text', 'small')] },
-    { title: 'Dimensions', tools: [T('DIMLINEAR', 'Linear', 'dimlinear', 'large'), T('DIMALIGNED', 'Aligned', 'dimaligned', 'small'), T('DIMANGULAR', 'Angular', 'dimaligned', 'small'), T('DIMRADIUS', 'Radius', 'dimradius', 'small'), T('DIMDIAMETER', 'Diameter', 'dimradius', 'small'), T('DIMORDINATE', 'Ordinate', 'dimlinear', 'small'), T('DIMSTYLE', 'Dim Style', 'dimlinear', 'small')] },
+    { title: 'Text', tools: [T('MTEXT', 'Multiline Text', 'mtext', 'large'), T('TEXT', 'Single Line', 'text', 'small'), T('STYLE', 'Text Style', 'text', 'small'), T('TEXTEDIT', 'Edit Text', 'text', 'small', 'ED'), T('FIND', 'Find & Replace', 'text', 'small'), T('SCALETEXT', 'Scale Text', 'text', 'small')] },
+    { title: 'Dimensions', tools: [T('DIMLINEAR', 'Linear', 'dimlinear', 'large'), T('DIMALIGNED', 'Aligned', 'dimaligned', 'small'), T('DIMANGULAR', 'Angular', 'dimaligned', 'small'), T('DIMRADIUS', 'Radius', 'dimradius', 'small'), T('DIMDIAMETER', 'Diameter', 'dimradius', 'small'), T('DIMORDINATE', 'Ordinate', 'dimlinear', 'small'), T('DIMBASELINE', 'Baseline', 'dimlinear', 'small', 'DBA'), T('DIMCONTINUE', 'Continue', 'dimlinear', 'small', 'DCO'), T('DIMSTYLE', 'Dim Style', 'dimlinear', 'small')] },
+    { title: 'Markup', tools: [T('REVCLOUD', 'Revision Cloud', 'cloud', 'large')] },
     { title: 'Leaders', tools: [T('MLEADER', 'Multileader', 'leader', 'large'), T('QLEADER', 'Quick Leader', 'leader', 'small')] },
     { title: 'Tables', tools: [T('TABLE', 'Table', 'table', 'large')] },
-  ] },
-  { name: 'Parametric', panels: [
-    { title: 'Geometric', tools: [T('AUTOCONSTRAIN', 'Auto Constrain', 'constraint', 'large'), T('GEOMCONSTRAINT', 'Coincident', 'constraint', 'small'), T('GEOMCONSTRAINT', 'Parallel', 'constraint', 'small')] },
-    { title: 'Dimensional', tools: [T('DIMCONSTRAINT', 'Linear', 'dimlinear', 'large'), T('DIMCONSTRAINT', 'Aligned', 'dimaligned', 'small')] },
-    { title: 'Manage', tools: [T('DELCONSTRAINT', 'Delete Constraints', 'erase', 'large'), T('PARAMETERS', 'Parameters Manager', 'table', 'small')] },
   ] },
   { name: 'View', panels: [
     VIEW_NAV,
     { title: 'Viewport Tools', tools: [T('UCSICON', 'UCS Icon', 'ucs', 'large'), T('NAVVCUBE', 'View Cube', 'viewcube', 'small'), T('NAVBAR', 'Navigation Bar', 'orbit', 'small')] },
     { title: 'Visual Styles', tools: [T('VSCURRENT', 'Visual Styles', 'visualstyle', 'large')] },
-    { title: 'Palettes', tools: [T('PROPERTIES', 'Properties', 'props', 'large'), T('LAYER', 'Layer Properties', 'layers', 'large'), T('TOOLPALETTES', 'Tool Palettes', 'table', 'small')] },
+    { title: 'Palettes', tools: [T('PROPERTIES', 'Properties', 'props', 'large'), T('LAYER', 'Layer Properties', 'layers', 'large')] },
   ] },
   { name: 'Manage', panels: [
-    { title: 'Action Recorder', tools: [T('ACTRECORD', 'Record', 'plot', 'large')] },
-    { title: 'Customization', tools: [T('CUI', 'User Interface', 'settings', 'large'), T('ALIASEDIT', 'Edit Aliases', 'text', 'small')] },
-    { title: 'Cleanup', tools: [T('PURGE', 'Purge', 'cleanup', 'large'), T('AUDIT', 'Audit', 'check', 'small')] },
+    { title: 'Customization', tools: [T('ALIASEDIT', 'Edit Aliases', 'text', 'large'), T('OPTIONS', 'Options', 'settings', 'small')] },
+    { title: 'Cleanup', tools: [T('PURGE', 'Purge', 'cleanup', 'large'), T('AUDIT', 'Audit', 'check', 'small'), T('OVERKILL', 'Delete Duplicates', 'cleanup', 'small')] },
+    { title: 'Drawing', tools: [T('UNITS', 'Units', 'settings', 'small'), T('LIMITS', 'Limits', 'rectangle', 'small'), T('STATUS', 'Status', 'check', 'small')] },
   ] },
   { name: 'Output', panels: [
     { title: 'Plot', tools: [T('PLOT', 'Plot', 'plot', 'large'), T('PAGESETUP', 'Page Setup', 'sheet', 'small')] },
@@ -90,12 +96,13 @@ const DRAFTING: RibbonTab[] = [
   ] },
   { name: 'Collaborate', panels: [
     { title: 'Share', tools: [T('SHARE', 'Share', 'share', 'large')] },
-    { title: 'Compare', tools: [T('COMPARE', 'DWG Compare', 'copy', 'large')] },
   ] },
   { name: 'Express Tools', panels: [
     { title: 'Blocks', tools: [T('BURST', 'Explode Attributes', 'explode', 'small'), T('NCOPY', 'Copy Nested', 'copy', 'small')] },
-    { title: 'Text', tools: [T('TXTEXP', 'Explode Text', 'text', 'small'), T('TCOUNT', 'Auto Number', 'text', 'small')] },
-    { title: 'Modify', tools: [T('EXTRIM', 'Cookie Cutter Trim', 'trim', 'small'), T('MSTRETCH', 'Multiple Stretch', 'stretch', 'small')] },
+    { title: 'Text', tools: [T('TCOUNT', 'Auto Number', 'text', 'small'), T('FIND', 'Find & Replace', 'text', 'small')] },
+    { title: 'Modify', tools: [T('EXTRIM', 'Cookie Cutter Trim', 'trim', 'small'), T('MSTRETCH', 'Multiple Stretch', 'stretch', 'small'), T('OVERKILL', 'Delete Duplicates', 'cleanup', 'small')] },
+    { title: 'Selection', tools: [T('QSELECT', 'Quick Select', 'select', 'small'), T('SELECTSIMILAR', 'Select Similar', 'select', 'small'), T('GROUP', 'Group', 'block', 'small', 'G'), T('UNGROUP', 'Ungroup', 'explode', 'small')] },
+    { title: 'Tools', tools: [T('CAL', 'Calculator', 'measure', 'small'), T('TIME', 'Time', 'check', 'small'), T('COPYBASE', 'Copy with Base Point', 'copy', 'small'), T('PASTEBLOCK', 'Paste as Block', 'insert', 'small')] },
   ] },
 ];
 
@@ -120,8 +127,6 @@ const MODELING_3D: RibbonTab[] = [
     { title: 'Solid', tools: [T('EXTRUDE', 'Extrude', 'extrude', 'large'), T('PRESSPULL', 'Presspull', 'presspull', 'large'), T('SWEEP', 'Sweep', 'sweep', 'small'), T('REVOLVE', 'Revolve', 'revolve', 'small'), T('LOFT', 'Loft', 'loft', 'small')] },
     { title: 'Boolean', tools: [T('UNION', 'Union', 'union', 'large'), T('SUBTRACT', 'Subtract', 'subtract', 'small'), T('INTERSECT', 'Intersect', 'intersect', 'small')] },
   ] },
-  { name: 'Surface', panels: [{ title: 'Create', tools: [T('NETWORKSRF', 'Network', 'loft', 'large'), T('PLANESURF', 'Planar', 'rectangle', 'small')] }] },
-  { name: 'Mesh', panels: [{ title: 'Primitives', tools: [T('MESH', 'Mesh Box', 'box', 'large')] }] },
   { name: 'Visualize', panels: [{ title: 'Visual Styles', tools: [T('VSCURRENT', 'Visual Styles', 'visualstyle', 'large')] }, VIEW_NAV] },
   ...DRAFTING.filter((t) => ['Annotate', 'View', 'Manage', 'Output'].includes(t.name)),
 ];

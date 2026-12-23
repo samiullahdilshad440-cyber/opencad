@@ -13,6 +13,8 @@ export interface Keyword {
 interface PromptBase {
   message: string;
   keywords?: (Keyword | string)[];
+  /** Keywords that are accepted but not listed in the prompt (Select objects: W, C, F, R …). */
+  hiddenKeywords?: (Keyword | string)[];
   /** Value used when the user presses Enter/Space (shown as <default>). */
   defaultValue?: string | number;
   /** Enter with no default ends this prompt with {kind:'none'} instead of re-prompting. */
@@ -55,6 +57,8 @@ export interface CommandContext {
   host: CommandHost;
   /** Remember a selection as "previous". */
   setPreviousSelection(h: Handle[]): void;
+  /** Leave these objects selected (gripped) when the command ends: QSELECT, SELECTSIMILAR, FIND. */
+  setPickfirst?(h: Handle[]): void;
 }
 
 /** Visual styles (VSCURRENT). */

@@ -111,6 +111,22 @@ export interface InsertEntity extends EntityBase {
   xAxis: Vec2;
   yAxis: Vec2;
   entities: CadEntity[];
+  /** Set when this reference is a dimension (anonymous *D block). */
+  dim?: DimMeta;
+}
+
+/** What a dimension measured: DIMBASELINE/DIMCONTINUE and Properties read it. */
+export interface DimMeta {
+  kind: 'linear' | 'aligned' | 'radial' | 'diameter' | 'angular' | 'ordinate' | 'leader';
+  /** Extension line origins (linear/aligned), or centre and rim point (radial). */
+  p1?: Vec2;
+  p2?: Vec2;
+  /** Dimension line location. */
+  loc?: Vec2;
+  vertical?: boolean;
+  /** Measured value as shown (before text override). */
+  value?: number;
+  text?: string;
 }
 
 /** Block table entry. Contents are in block coordinates (the base point is the origin). */

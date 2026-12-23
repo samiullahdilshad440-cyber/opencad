@@ -148,12 +148,15 @@ const optionsCli: CommandDefinition['run'] = function* (ctx) {
 /** Objects copied with COPYCLIP/CUTCLIP. Hosts may mirror it to the system clipboard. */
 export const clipboard = {
   entities: [] as CadEntity[],
+  /** Paste base point (COPYBASE); unset = lower-left of the contents. */
+  base: undefined as { x: number; y: number } | undefined,
   /** Called after COPYCLIP/CUTCLIP so a host can also write the system clipboard. */
   onCopy: null as ((entities: CadEntity[]) => void) | null,
 };
 
 const copyToClipboard = (ctx: CommandContext, hs: string[]) => {
   clipboard.entities = hs.map((h) => structuredClone(ctx.doc.require(h)));
+  clipboard.base = undefined;
   clipboard.onCopy?.(clipboard.entities);
 };
 
@@ -179,6 +182,7 @@ const CUTCLIP: CommandDefinition = {
 
 /** Lower-left corner of the clipboard contents (AutoCAD's paste base point). */
 const clipBase = () => {
+  if (clipboard.base) return clipboard.base;
   let x = Infinity, y = Infinity;
   for (const e of clipboard.entities) {
     const pts: { x: number; y: number }[] =

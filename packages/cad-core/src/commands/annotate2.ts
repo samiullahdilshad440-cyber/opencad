@@ -7,6 +7,7 @@ import { add, angleOf, cross, dist, dot, len, mid, polar, scale, sub, type Vec2 
 import { shapeVolume } from '../solids/mesh';
 import { entityPath, pathArea, pathLength } from '../modify/path';
 import { fmtLen, linearDimension, textWidth } from './annotate';
+import { asDimension } from './dimgroup';
 import { isPoint, selectObjects } from './builtins';
 import { formatNumber } from './coords';
 import type { CommandContext, CommandDefinition, PromptRequest, PromptResult } from './types';
@@ -61,7 +62,9 @@ const textBeside = (ctx: CommandContext, at: Vec2, value: string, toLeft: boolea
 
 // ─── Dimensions ────────────────────────────────────────────────────────────
 
-export const alignedDimension = (ctx: CommandContext, p1: Vec2, p2: Vec2, loc: Vec2, override?: string) => {
+export const alignedDimension = (ctx: CommandContext, p1: Vec2, p2: Vec2, loc: Vec2, override?: string) =>
+  asDimension(ctx, { kind: 'aligned', p1, p2, loc, value: dist(p1, p2), ...(override !== undefined && { text: override }) }, () => alignedDimensionDraw(ctx, p1, p2, loc, override));
+const alignedDimensionDraw = (ctx: CommandContext, p1: Vec2, p2: Vec2, loc: Vec2, override?: string) => {
   const s = sizes(ctx);
   const L = dist(p1, p2);
   if (L < 1e-9) throw new Error('Extension line origins coincide.');
@@ -88,7 +91,9 @@ const centerMark = (ctx: CommandContext, c: Vec2) => {
   line(ctx, { x: c.x, y: c.y - m }, { x: c.x, y: c.y + m });
 };
 
-export const radialDimension = (ctx: CommandContext, c: Vec2, r: number, loc: Vec2, diameter: boolean, override?: string) => {
+export const radialDimension = (ctx: CommandContext, c: Vec2, r: number, loc: Vec2, diameter: boolean, override?: string) =>
+  asDimension(ctx, { kind: diameter ? 'diameter' : 'radial', p1: c, loc, value: diameter ? 2 * r : r, ...(override !== undefined && { text: override }) }, () => radialDimensionDraw(ctx, c, r, loc, diameter, override));
+const radialDimensionDraw = (ctx: CommandContext, c: Vec2, r: number, loc: Vec2, diameter: boolean, override?: string) => {
   const a = angleOf(c, loc);
   const P = polar(c, a, r), Q = polar(c, a + Math.PI, r);
   const value = override ?? `${diameter ? 'Ø' : 'R'}${fmtLen(ctx, diameter ? 2 * r : r)}`;
@@ -112,7 +117,9 @@ export const radialDimension = (ctx: CommandContext, c: Vec2, r: number, loc: Ve
 };
 
 /** Angular dimension: arc of radius |loc - v| from angle a0 sweeping CCW by `sweep`. */
-export const angularDimension = (ctx: CommandContext, v: Vec2, a0: number, sweep: number, loc: Vec2, ends: [Vec2, Vec2], override?: string) => {
+export const angularDimension = (ctx: CommandContext, v: Vec2, a0: number, sweep: number, loc: Vec2, ends: [Vec2, Vec2], override?: string) =>
+  asDimension(ctx, { kind: 'angular', p1: ends[0], p2: ends[1], loc, value: Math.abs(sweep), ...(override !== undefined && { text: override }) }, () => angularDimensionDraw(ctx, v, a0, sweep, loc, ends, override));
+const angularDimensionDraw = (ctx: CommandContext, v: Vec2, a0: number, sweep: number, loc: Vec2, ends: [Vec2, Vec2], override?: string) => {
   const s = sizes(ctx);
   const R = dist(v, loc);
   if (R < 1e-9) throw new Error('Dimension arc location is on the vertex.');
@@ -251,7 +258,9 @@ function* angular(ctx: CommandContext, first?: { handle: Handle; point: Vec2 }):
 
 const DIMANGULAR: CommandDefinition = { name: 'DIMANGULAR', *run(ctx) { yield* angular(ctx); } };
 
-export const ordinateDimension = (ctx: CommandContext, feature: Vec2, end: Vec2, axis: 'X' | 'Y' | 'auto', override?: string) => {
+export const ordinateDimension = (ctx: CommandContext, feature: Vec2, end: Vec2, axis: 'X' | 'Y' | 'auto', override?: string) =>
+  asDimension(ctx, { kind: 'ordinate', p1: feature, loc: end, ...(override !== undefined && { text: override }) }, () => ordinateDimensionDraw(ctx, feature, end, axis, override));
+const ordinateDimensionDraw = (ctx: CommandContext, feature: Vec2, end: Vec2, axis: 'X' | 'Y' | 'auto', override?: string) => {
   const s = sizes(ctx);
   const org = (ctx.doc.sysvars.UCSORG as Vec2 | undefined) ?? { x: 0, y: 0 };
   // Leader mostly vertical → X datum (shows the X coordinate), as in AutoCAD.
@@ -340,7 +349,9 @@ const DIM: CommandDefinition = {
 // ─── Leaders and multiline text ────────────────────────────────────────────
 
 /** Leader polyline with an arrow at the first point and text after a short landing. */
-export const leader = (ctx: CommandContext, pts: Vec2[], lines: string[]) => {
+export const leader = (ctx: CommandContext, pts: Vec2[], lines: string[]) =>
+  asDimension(ctx, { kind: 'leader', p1: pts[0], loc: pts[pts.length - 1] }, () => leaderDraw(ctx, pts, lines));
+const leaderDraw = (ctx: CommandContext, pts: Vec2[], lines: string[]) => {
   const s = sizes(ctx);
   for (let i = 1; i < pts.length; i++) line(ctx, pts[i - 1]!, pts[i]!);
   if (pts.length >= 2) arrow(ctx, pts[0]!, angleOf(pts[1]!, pts[0]!));

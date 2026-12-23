@@ -273,7 +273,8 @@ export class CadDocument {
 
   /** Create or redefine a block (recorded for undo and shared with collaborators). */
   setBlock(def: BlockDef): void {
-    if (!/^[^<>/\\":;?*|,=`]{1,255}$/.test(def.name)) throw new Error(`Invalid block name "${def.name}"`);
+    // Anonymous blocks (*D1 dimensions, *U1) start with "*"; user names may not contain it.
+    if (!/^\*?[^<>/\\":;?*|,=`]{1,255}$/.test(def.name)) throw new Error(`Invalid block name "${def.name}"`);
     this.exec({ op: 'block.set', name: def.name, before: this.getBlock(def.name) ?? null, after: def });
   }
 

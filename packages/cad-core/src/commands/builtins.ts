@@ -7,6 +7,9 @@ import { arcFrom3Points, circumcenter } from '../math/primitives';
 import { angleOf, dist, equals, mid, polar, sub, type Vec2 } from '../math/vec';
 import { filletLines, FilletError } from '../modify/fillet';
 import { ttrCenter } from '../modify/tangent';
+import { rememberErased } from './oops';
+import { drawingGroups, expandGroups, selectByShape } from '../modify/select';
+export { drawingGroups, expandGroups } from '../modify/select';
 import { cornerPolyline } from './modify2';
 import { offsetEntity } from '../modify/offset';
 import { extendLine, trimEntity } from '../modify/trim';
@@ -15,25 +18,86 @@ import type { CommandContext, CommandDefinition, PromptRequest, PromptResult } f
 
 // ─── Prompt helpers (sub-generators, used with yield*) ─────────────────────
 
+/** Selection modes typed at "Select objects:", as in AutoCAD (not listed in the prompt). */
+const SELECT_MODES = ['Window', 'Crossing', 'Fence', 'WPolygon', 'CPolygon', 'BOX', 'Remove', 'Add', 'Undo', 'Group', 'SIngle', 'Multiple', '?'];
+
+/** Points of a polygon / fence, ended with Enter. */
+function* pickPolyline(message: string, min: number): Generator<PromptRequest, Vec2[] | null, PromptResult> {
+  const pts: Vec2[] = [];
+  for (;;) {
+    const r = yield { type: 'point', message: pts.length ? 'Specify endpoint of line' : message, ...(pts.length && { base: pts.at(-1)! }), keywords: pts.length ? ['Undo'] : [], allowNone: true };
+    if (r.kind === 'keyword') { pts.pop(); continue; }
+    if (r.kind !== 'point') return pts.length >= min ? pts : null;
+    pts.push(r.point);
+  }
+}
+
 /** "Select objects:" loop. Uses the pickfirst set if present (noun/verb). */
 export function* selectObjects(ctx: CommandContext, message = 'Select objects'): Generator<PromptRequest, Handle[], PromptResult> {
   if (ctx.preselection.length) {
     ctx.print(`${ctx.preselection.length} found`);
-    return ctx.preselection.filter((h) => { const e = ctx.doc.get(h); return e && ctx.doc.isSelectable(e); });
+    return expandGroups(ctx.doc, ctx.preselection).filter((h) => { const e = ctx.doc.get(h); return e && ctx.doc.isSelectable(e); });
   }
   const set = new Set<Handle>();
+  let removing = false, single = false;
+  const history: Handle[][] = [];
+  const selectable = () => [...ctx.doc.entities.values()].filter((e) => ctx.doc.isSelectable(e));
+  const take = (handles: Handle[]) => {
+    const found = expandGroups(ctx.doc, handles).filter((h) => { const e = ctx.doc.get(h); return e && ctx.doc.isSelectable(e); });
+    const changed: Handle[] = [];
+    for (const h of found) {
+      if (removing ? set.delete(h) : !set.has(h) && !!set.add(h)) changed.push(h);
+    }
+    history.push(changed.map((h) => (removing ? `-${h}` : h)));
+    const locked = handles.length - found.length;
+    ctx.print(`${handles.length} found${removing ? `, ${changed.length} removed` : ''}${locked > 0 ? `, ${locked} on locked layers` : ''}, ${set.size} total`);
+  };
   for (;;) {
-    const r = yield { type: 'select', message };
-    if (r.kind === 'selection') {
-      const before = set.size;
-      for (const h of r.handles) {
-        const e = ctx.doc.get(h);
-        if (e && ctx.doc.isSelectable(e)) set.add(h);
+    const r = yield { type: 'select', message: removing ? 'Remove objects' : message, hiddenKeywords: SELECT_MODES };
+    if (r.kind === 'selection') { take(r.handles); if (single) break; continue; }
+    if (r.kind === 'entity') { take([r.handle]); if (single) break; continue; }
+    if (r.kind === 'keyword') {
+      switch (r.value) {
+        case 'Remove': removing = true; continue;
+        case 'Add': removing = false; continue;
+        case 'SIngle': single = true; continue;
+        case 'Multiple': continue;
+        case '?': ctx.print('Expects a point or Window/Last/Crossing/BOX/ALL/Fence/WPolygon/CPolygon/Group/Add/Remove/Multiple/Previous/Undo/SIngle'); continue;
+        case 'Undo': {
+          const last = history.pop();
+          if (!last) { ctx.print('All selection items have been undone.'); continue; }
+          for (const h of last) { if (h.startsWith('-')) set.add(h.slice(1)); else set.delete(h); }
+          ctx.print(`${set.size} total`);
+          continue;
+        }
+        case 'Group': {
+          const n = yield { type: 'string', message: 'Enter group name' };
+          if (n.kind !== 'string') continue;
+          const g = drawingGroups(ctx.doc)[n.value.trim().toUpperCase()];
+          if (!g) { ctx.print(`Group "${n.value.trim()}" has not been defined.`); continue; }
+          take(g.filter((h) => ctx.doc.entities.has(h)));
+          continue;
+        }
+        case 'Window': case 'Crossing': case 'BOX': {
+          const a = yield { type: 'point', message: 'Specify first corner' };
+          if (a.kind !== 'point') continue;
+          const b = yield { type: 'point', message: 'Specify opposite corner', base: a.point };
+          if (b.kind !== 'point') continue;
+          // BOX: right-to-left is crossing, left-to-right is window.
+          const mode = r.value === 'Window' || (r.value === 'BOX' && b.point.x >= a.point.x) ? 'window' : 'crossing';
+          take(selectByShape(selectable(), { mode, a: a.point, b: b.point }));
+          continue;
+        }
+        case 'Fence': case 'WPolygon': case 'CPolygon': {
+          const fence = r.value === 'Fence';
+          const pts = yield* pickPolyline(fence ? 'Specify first fence point' : 'First polygon point', fence ? 2 : 3);
+          if (!pts) continue;
+          take(selectByShape(selectable(), fence ? { mode: 'fence', pts } : { mode: r.value === 'WPolygon' ? 'wpolygon' : 'cpolygon', pts }));
+          continue;
+        }
       }
-      ctx.print(`${r.handles.length} found${set.size - before < r.handles.length ? `, ${r.handles.length - (set.size - before)} removed or locked` : ''}, ${set.size} total`);
       continue;
     }
-    if (r.kind === 'entity') { set.add(r.handle); continue; }
     break; // Enter
   }
   const handles = [...set];
@@ -512,6 +576,7 @@ const ERASE: CommandDefinition = {
   name: 'ERASE',
   *run(ctx) {
     const hs = yield* selectObjects(ctx);
+    rememberErased(ctx.doc, hs.map((h) => ctx.doc.require(h)));
     ctx.doc.batch(() => { for (const h of hs) ctx.doc.deleteEntity(h); });
   },
 };
@@ -988,6 +1053,20 @@ const ZOOM: CommandDefinition = {
         // A margin so the objects don't touch the edges.
         const mx = (b.maxX - b.minX) * 0.05 || 1, my = (b.maxY - b.minY) * 0.05 || 1;
         view('Window', { a: { x: b.minX - mx, y: b.minY - my }, b: { x: b.maxX + mx, y: b.maxY + my } });
+        return;
+      }
+      case 'All': {
+        // ZOOM All shows the drawing limits (LIMITS) or the extents, whichever is larger.
+        const lo = ctx.doc.sysvars.LIMMIN as Vec2 | undefined, hi = ctx.doc.sysvars.LIMMAX as Vec2 | undefined;
+        if (!lo || !hi) { view('All'); return; }
+        let minX = lo.x, minY = lo.y, maxX = hi.x, maxY = hi.y;
+        for (const e of ctx.doc.entities.values()) {
+          if (!ctx.doc.isVisible(e)) continue;
+          const b = entityBBox(e);
+          if (![b.minX, b.minY, b.maxX, b.maxY].every(Number.isFinite)) continue;
+          minX = Math.min(minX, b.minX); minY = Math.min(minY, b.minY); maxX = Math.max(maxX, b.maxX); maxY = Math.max(maxY, b.maxY);
+        }
+        view('Window', { a: { x: minX, y: minY }, b: { x: maxX, y: maxY } });
         return;
       }
       case 'Dynamic':

@@ -1,3 +1,5 @@
+import { expandGroups } from '../modify/select';
+import { aliasEditCommand } from './pro';
 import type { CadDocument } from '../document/CadDocument';
 import type { Handle } from '../entities/types';
 import { deg2rad } from '../math/angle';
@@ -52,6 +54,10 @@ export class CommandEngine {
   private gen: CommandGenerator | null = null;
   private def: CommandDefinition | null = null;
   /** Commands interrupted by a transparent one ('ZOOM during LINE); resumed when it ends. */
+  private pendingPickfirst: Handle[] | null = null;
+  private selectionListeners = new Set<(h: Handle[]) => void>();
+  /** Called when a command leaves objects selected (QSELECT …). */
+  onSelection(fn: (h: Handle[]) => void): () => void { this.selectionListeners.add(fn); return () => this.selectionListeners.delete(fn); }
   private suspended: { gen: CommandGenerator; def: CommandDefinition; state: EngineState }[] = [];
   private lastCommand: string | null = null;
   private stateListeners = new Set<EngineListener>();
@@ -67,7 +73,9 @@ export class CommandEngine {
 
   state: EngineState = { command: null, prompt: null, promptText: 'Command:', osnapOverride: null };
 
-  constructor(readonly doc: CadDocument, public host: CommandHost = {}) {}
+  constructor(readonly doc: CadDocument, public host: CommandHost = {}) {
+    this.register(aliasEditCommand(this.aliases));
+  }
 
   // ─── Registration & subscription ─────────────────────────────────────────
 
@@ -136,6 +144,7 @@ export class CommandEngine {
       previousSelection: this.previousSelection,
       host: this.host,
       setPreviousSelection: (h) => { this.previousSelection = h; },
+      setPickfirst: (h) => { this.pendingPickfirst = h; },
     };
     this.def = def;
     if (!def.noUndo && !nested) this.doc.undo.begin(def.name);
@@ -176,6 +185,11 @@ export class CommandEngine {
     this.gen = null;
     this.def = null;
     this.setState({ command: null, prompt: null, promptText: 'Command:', osnapOverride: null });
+    if (this.pendingPickfirst) {
+      this.selection = this.pendingPickfirst.filter((h) => this.doc.entities.has(h));
+      this.pendingPickfirst = null;
+      for (const l of this.selectionListeners) l(this.selection);
+    }
   }
 
   private step(result: PromptResult, first = false): void {
@@ -292,7 +306,7 @@ export class CommandEngine {
 
   /** Selection from window/crossing/pick in the view, for "Select objects:". */
   submitSelection(handles: Handle[]): void {
-    if (!this.gen) { this.selection = handles; return; }
+    if (!this.gen) { this.selection = expandGroups(this.doc, handles); return; }
     this.step({ kind: 'selection', handles });
   }
 
@@ -325,9 +339,10 @@ export class CommandEngine {
   }
 
   private matchKeyword(p: PromptRequest, text: string): string | null {
-    if (!p.keywords?.length) return null;
+    const all = [...(p.keywords ?? []), ...(p.hiddenKeywords ?? [])];
+    if (!all.length) return null;
     const up = text.toUpperCase();
-    for (const k of p.keywords) {
+    for (const k of all) {
       const full = kwDisplay(k).toUpperCase();
       const sc = kwShortcut(k);
       if (up === sc || up === full || (up.length >= sc.length && full.startsWith(up))) return kwValue(k);

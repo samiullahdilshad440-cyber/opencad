@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import type { CadEntity, TextEntity } from '../src';
+import { leafEntities, type CadEntity, type TextEntity } from '../src';
 import { session } from './helpers';
 
-const all = (doc: { entities: Map<string, CadEntity> }) => [...doc.entities.values()];
+/** Dimensions are single objects: look at their pieces too. */
+const all = (doc: { entities: Map<string, CadEntity> }) => [...doc.entities.values()].flatMap(leafEntities);
 const texts = (doc: { entities: Map<string, CadEntity> }) => all(doc).filter((e): e is TextEntity => e.type === 'TEXT').map((t) => t.value);
 
 describe('dimensions', () => {

@@ -1,6 +1,6 @@
 import { memo, useState } from 'react';
 import {
-  deg2rad, entityLength, hatchArea, hatchRings, unitsLabel, formatNumber, mat4Det3, normAngle, rad2deg, shapeVolume, type CadEntity, type Color, type EntityType,
+  deg2rad, entityLength, hatchArea, isDimension, hatchRings, unitsLabel, formatNumber, mat4Det3, normAngle, rad2deg, shapeVolume, type CadEntity, type Color, type EntityType,
 } from '@opencad/cad-core';
 import { colorLabel, LINEWEIGHTS, lineweightLabel, STANDARD_COLORS } from '../../cad/colors';
 import { editEntities, applyProp } from '../../state/actions';
@@ -67,7 +67,8 @@ const rows: Partial<Record<EntityType, Row<CadEntity>[]>> = {
     { label: 'Area', get: (e: Ha) => hatchArea(hatchRings(e)) },
   ]),
   INSERT: R<In>([
-    { label: 'Name', get: (e: In) => e.block },
+    { label: 'Name', get: (e: In) => (e.dim ? `Dimension (${e.dim.kind})` : e.block) },
+    { label: 'Measurement', get: (e: In) => (e.dim?.value !== undefined ? e.dim.value : '') },
     { label: 'Position X', get: (e: In) => e.position.x, set: (e: In, v) => ({ ...e, position: { ...e.position, x: v } }) },
     { label: 'Position Y', get: (e: In) => e.position.y, set: (e: In, v) => ({ ...e, position: { ...e.position, y: v } }) },
     { label: 'Rotation', angle: true, get: (e: In) => normAngle(Math.atan2(e.xAxis.y, e.xAxis.x)) },
@@ -240,6 +241,19 @@ export const PropertiesPalette = memo(function PropertiesPalette() {
                   onChange={(e) => edit((x) => ({ ...(x as Pl), closed: e.target.value === 'true' }))}>
                   <option value="true" className="bg-chrome-800">Yes</option><option value="false" className="bg-chrome-800">No</option>
                 </select>
+              </Field>
+            )}
+            {singleType === 'INSERT' && ents.every((e) => isDimension(e)) && ents.length === 1 && (
+              <Field label="Text override">
+                <ValueInput value={(ents[0] as In).dim?.text ?? '<>'} onCommit={(v) => {
+                  // Rebuild through TEXTEDIT so the dimension keeps its geometry and undo works.
+                  const h = ents[0]!.handle, d = (ents[0] as In).dim!;
+                  const engine = useUi.getState().engine;
+                  engine.run('TEXTEDIT');
+                  engine.submitEntity(h, d.loc ?? { x: 0, y: 0 });
+                  engine.submitText(v.trim() || '.');
+                  engine.submitText('');
+                }} />
               </Field>
             )}
             {singleType === 'TEXT' && (

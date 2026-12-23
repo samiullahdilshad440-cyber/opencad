@@ -28,7 +28,7 @@ export const invertAffine = (m: Affine2): Affine2 => {
 const toBlockCoords = (e: CadEntity, m: Affine2): CadEntity => transformEntity(e, m);
 
 const listBlocks = (ctx: CommandContext) => {
-  const defs = [...ctx.doc.blocks.values()];
+  const defs = [...ctx.doc.blocks.values()].filter((b) => !b.name.startsWith('*'));
   if (!defs.length) { ctx.print('No blocks defined in this drawing.'); return; }
   ctx.print('Defined blocks:');
   for (const b of defs) {
@@ -163,7 +163,7 @@ const BEDIT: CommandDefinition = {
     if (pre) ref = pre;
     let name = ref?.block ?? null;
     if (!name) {
-      if (!ctx.doc.blocks.size) { ctx.print('No blocks defined. Use BLOCK to create one first.'); return; }
+      if (![...ctx.doc.blocks.keys()].some((n) => !n.startsWith('*'))) { ctx.print('No blocks defined. Use BLOCK to create one first.'); return; }
       const r = yield { type: 'string', message: 'Enter block name to edit, or press Enter to select a block reference' };
       if (r.kind !== 'string' && r.kind !== 'none') return;
       const typed = r.kind === 'string' ? r.value.trim() : '';

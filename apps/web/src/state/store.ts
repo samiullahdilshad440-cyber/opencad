@@ -1,5 +1,5 @@
 import {
-  ALL_COMMANDS, CadDocument, CommandEngine, type CommandDefinition, type CommandHost, type DocumentSnapshot, type EngineState, type Handle,
+  ALL_COMMANDS, CadDocument, expandGroups, CommandEngine, type CommandDefinition, type CommandHost, type DocumentSnapshot, type EngineState, type Handle,
   type VisualStyleName,
 } from '@opencad/cad-core';
 import { create } from 'zustand';
@@ -127,11 +127,12 @@ const bind = (doc: CadDocument, engine: CommandEngine) => {
     if (sel.length !== s.selection.length) engine.selection = sel;
   });
   const offState = engine.onState((st) => useUi.setState({ engineState: st }));
+  const offSel = engine.onSelection((h) => useUi.setState({ selection: h }));
   const offHist = engine.onHistory((line) => {
     const h = useUi.getState().history;
     useUi.setState({ history: h.length > 2000 ? [...h.slice(-1500), line] : [...h, line] });
   });
-  unbind = () => { offDoc(); offState(); offHist(); };
+  unbind = () => { offDoc(); offState(); offHist(); offSel(); };
 };
 
 const fresh = (doc = new CadDocument()) => {
@@ -167,8 +168,10 @@ export const useUi = create<UiState>((set, get) => ({
   settingsPanel: null,
 
   setSelection(h) {
-    get().engine.selection = h;
-    set({ selection: h });
+    // Picking one member of a group picks the whole group.
+    const hs = expandGroups(get().doc, h);
+    get().engine.selection = hs;
+    set({ selection: hs });
   },
 
   toggle(k) {

@@ -49,6 +49,7 @@ registerUiCommands(
   instant('EXPORTSVG', 'Export to SVG', () => exportLocal('svg')),
   instant('EXPORT', 'Export to DXF, SVG or PDF', dialog('export')),
   instant('PLOT', 'Print / plot to PDF', dialog('export')),
+  instant('PAGESETUP', 'Paper size and plot settings', dialog('export')),
   instant('CLOUDOPEN', 'Open a drawing from the cloud', dialog('projects')),
   instant('VERSIONS', 'Show saved versions of the cloud drawing', dialog('versions')),
   instant('SHARE', 'Share the cloud drawing', dialog('share')),

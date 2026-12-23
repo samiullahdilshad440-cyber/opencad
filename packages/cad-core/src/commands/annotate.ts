@@ -2,6 +2,7 @@ import type { EntityGeometry } from '../entities/types';
 import { deg2rad, rad2deg } from '../math/angle';
 import { dist, mid, type Vec2 } from '../math/vec';
 import { formatLength, formatNumber } from './coords';
+import { asDimension } from './dimgroup';
 import type { CommandContext, CommandDefinition, PromptRequest, PromptResult } from './types';
 
 /**
@@ -117,6 +118,21 @@ const TEXT: CommandDefinition = {
 export const linearDimension = (
   ctx: CommandContext, p1: Vec2, p2: Vec2, loc: Vec2, orient: 'auto' | 'horizontal' | 'vertical' = 'auto', override?: string,
 ): void => {
+  const vertical = orient !== 'auto' ? orient === 'vertical' : linearIsVertical(p1, p2, loc);
+  asDimension(ctx, { kind: 'linear', p1, p2, loc, vertical, value: vertical ? Math.abs(p2.y - p1.y) : Math.abs(p2.x - p1.x), ...(override !== undefined && { text: override }) },
+    () => drawLinear(ctx, p1, p2, loc, vertical ? 'vertical' : 'horizontal', override));
+};
+
+/** AutoCAD picks by where the dimension line is dragged: outside the X span → vertical. */
+export const linearIsVertical = (p1: Vec2, p2: Vec2, loc: Vec2): boolean => {
+  const inX = loc.x >= Math.min(p1.x, p2.x) && loc.x <= Math.max(p1.x, p2.x);
+  const inY = loc.y >= Math.min(p1.y, p2.y) && loc.y <= Math.max(p1.y, p2.y);
+  return !inX && inY ? true : inX && !inY ? false : Math.abs(p2.y - p1.y) > Math.abs(p2.x - p1.x);
+};
+
+const drawLinear = (
+  ctx: CommandContext, p1: Vec2, p2: Vec2, loc: Vec2, orient: 'auto' | 'horizontal' | 'vertical' = 'auto', override?: string,
+): void => {
   const k = num(ctx, 'DIMSCALE', 1) || 1;
   const txt = num(ctx, 'DIMTXT', 2.5) * k, asz = num(ctx, 'DIMASZ', 2.5) * k, tsz = num(ctx, 'DIMTSZ', 0) * k;
   const exo = num(ctx, 'DIMEXO', 0.625) * k, exe = num(ctx, 'DIMEXE', 1.25) * k, gap = num(ctx, 'DIMGAP', 0.625) * k;
@@ -207,7 +223,9 @@ const UNITS: CommandDefinition = {
 };
 
 /** System variables a user may set from the command line, with their value kind. */
-const SETTABLE: Record<string, 'number' | 'int' | 'bool' | 'length' | 'angle'> = {
+const SETTABLE: Record<string, 'number' | 'int' | 'bool' | 'length' | 'angle' | 'layer'> = {
+  CLAYER: 'layer', DIMASSOC: 'int', DIMDLI: 'length', PICKSTYLE: 'int', TRIMMODE: 'int', COPYMODE: 'int', PLINEWID: 'length',
+  CHAMFERA: 'length', CHAMFERB: 'length', FILLMODE: 'bool', LIMCHECK: 'bool', PICKFIRST: 'bool', DIMCEN: 'length',
   ELEVATION: 'length', TEXTSIZE: 'length', DELOBJ: 'int', LTSCALE: 'number', ISOLINES: 'int',
   DIMSCALE: 'number', DIMTXT: 'length', DIMASZ: 'length', DIMTSZ: 'length', DIMEXO: 'length', DIMEXE: 'length', DIMGAP: 'length',
   FILLETRAD: 'length', OFFSETDIST: 'length', LUPREC: 'int', LUNITS: 'int', INSUNITS: 'int', SNAPUNIT: 'length',
@@ -219,6 +237,14 @@ function* setvar(ctx: CommandContext, name: string): Gen<void> {
   const kind = SETTABLE[name];
   if (!kind) { ctx.print(`Unknown variable name "${name}".`); return; }
   const cur = ctx.doc.sysvars[name];
+  if (kind === 'layer') {
+    const r = yield { type: 'string', message: `Enter new value for ${name} <"${String(cur)}">`, allowNone: true };
+    if (r.kind !== 'string' || !r.value.trim()) return;
+    const layer = [...ctx.doc.layers.keys()].find((k) => k.toUpperCase() === r.value.trim().toUpperCase());
+    if (!layer) throw new Error(`Cannot find layer "${r.value.trim()}".`);
+    ctx.doc.setSysVar(name, layer);
+    return;
+  }
   const shown = kind === 'bool' ? (cur ? 1 : 0) : kind === 'angle' ? formatNumber(rad2deg(Number(cur ?? 0)), 0)
     : kind === 'length' ? fmtLen(ctx, Number(cur ?? 0)) : String(cur ?? 0);
   const r = yield {

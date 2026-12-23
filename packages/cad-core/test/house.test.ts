@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { formatLength, meshVolume, parseCoordinate, parseLength, shapeVolume, solidWorldMesh, type SolidEntity } from '../src';
+import { formatLength, meshVolume, parseCoordinate, parseLength, shapeVolume, solidWorldMesh, leafEntities, type SolidEntity } from '../src';
 import { session } from './helpers';
 import { ftin, houseScr, houseScript, MODEL_DX, splitWall, subtractRects } from './house/house10marla';
 
@@ -34,7 +34,7 @@ describe('drafting commands', () => {
     const s = session();
     s.type('UNITS', 'Architectural', '4', 'DIMLINEAR', `0,0`, `13'6",0`, `6',-2'`);
     expect(s.engine.history.some((l) => l.includes(`Dimension text = 13'-6"`))).toBe(true);
-    const txt = [...s.doc.entities.values()].find((e) => e.type === 'TEXT');
+    const txt = [...s.doc.entities.values()].flatMap(leafEntities).find((e) => e.type === 'TEXT');
     expect(txt?.type === 'TEXT' && txt.value).toBe(`13'-6"`);
   });
   it('typing a system variable name sets it (SETVAR)', () => {
@@ -70,7 +70,7 @@ describe('10 marla house drafted from the command line', () => {
   const s = session();
   const script = houseScript();
   s.type(...script);
-  const all = [...s.doc.entities.values()];
+  const all = [...s.doc.entities.values()].flatMap(leafEntities);
   const on = (layer: string) => all.filter((e) => e.layer === layer);
 
   it('runs every entry without an error or rejected input', () => {
@@ -119,8 +119,10 @@ describe('10 marla house drafted from the command line', () => {
   });
 
   it('round-trips through the document snapshot', () => {
-    const snap = s.doc.toJSON();
-    expect(JSON.parse(JSON.stringify(snap)).entities.length).toBe(all.length);
+    const snap = JSON.parse(JSON.stringify(s.doc.toJSON()));
+    expect(snap.entities.length).toBe(s.doc.entities.size);
+    // Dimension blocks travel with the drawing.
+    expect(snap.blocks.length).toBe([...s.doc.entities.values()].filter((e) => e.type === 'INSERT').length);
   });
 });
 

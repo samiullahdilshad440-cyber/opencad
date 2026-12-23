@@ -84,6 +84,11 @@ export const EntitySchema: z.ZodType<CadEntity> = z.discriminatedUnion('type', [
   z.object({
     ...base, type: z.literal('INSERT'), block: name, position: Vec2Schema, xAxis: Vec2Schema, yAxis: Vec2Schema,
     entities: z.array(z.lazy(() => EntitySchema)).max(500_000),
+    dim: z.object({
+      kind: z.enum(['linear', 'aligned', 'radial', 'diameter', 'angular', 'ordinate', 'leader']),
+      p1: Vec2Schema.optional(), p2: Vec2Schema.optional(), loc: Vec2Schema.optional(),
+      vertical: z.boolean().optional(), value: finite.optional(), text: z.string().max(5000).optional(),
+    }).optional(),
   }),
 ]);
 

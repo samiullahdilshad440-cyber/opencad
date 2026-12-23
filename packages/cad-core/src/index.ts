@@ -30,6 +30,8 @@ export * from './commands/blocks';
 export * from './solids/csg';
 export * from './solids/sweep';
 export * from './modify/boundary';
+export * from './modify/select';
+export * from './commands/dimgroup';
 export * from './commands/all';
 export * from './modify/path';
 export * from './entities/style';
@@ -51,3 +53,5 @@ export const createSession = (host: CommandHost = {}) => {
   const engine = new CommandEngine(doc, host).register(...ALL_COMMANDS);
   return { doc, engine };
 };
+export * from './commands/pro';
+export * from './commands/pro2';

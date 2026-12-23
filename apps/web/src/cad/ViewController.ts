@@ -1,6 +1,6 @@
 import {
   angleOf, applyOrtho, applyPolar, bboxAround, containsBBox, dist, entityBBox, entityDistance, formatLength, formatNumber,
-  intersect, intersectsBBox, normAngle, polar, rad2deg, resolveOsnap, segment, snapToGrid, toPrims,
+  intersect, intersectsBBox, isDimension, normAngle, polar, rad2deg, resolveOsnap, segment, snapToGrid, toPrims,
   translation, ucsFromSysvars, ucsToWorld, worldToUcs,
   type BBox, type CadDocument, type CadEntity, type CommandEngine, type Handle, type SnapCandidate, type StandardView,
   type Ucs, type Vec2, type Vec3, type VisualStyleName,
@@ -78,6 +78,8 @@ export class ViewController {
   private ctx: CanvasRenderingContext2D | null = null;
   renderer: CadRenderer | null = null;
   private doc!: CadDocument;
+  private lastClick: { t: number; s: Vec2 } | null = null;
+  private lastMiddle = 0;
   private engine!: CommandEngine;
   private offDoc: (() => void) | null = null;
   private offEngine: (() => void) | null = null;
@@ -439,12 +441,19 @@ export class ViewController {
       return;
     }
     if (e.button === 1 || (e.button === 0 && this.panMode)) {
-      if (e.button === 1 && e.detail === 2) { this.zoomExtents(); return; }
+      if (e.button === 1) {
+        const now = performance.now(), lm = this.lastMiddle;
+        this.lastMiddle = now;
+        if (lm && now - lm < 450) { this.lastMiddle = 0; this.zoomExtents(); return; }
+      }
       this.panning = s; return;
     }
     if (!this.inModel) return;
     if (e.button === 2) { this.onRightClick(); return; }
     if (e.button !== 0) return;
+    const now = performance.now(), lc = this.lastClick;
+    this.lastClick = { t: now, s };
+    if (lc && now - lc.t < 450 && Math.hypot(s.x - lc.s.x, s.y - lc.s.y) < 6 && !this.engine.isActive && this.onDoubleClick(s)) { this.lastClick = null; return; }
     this.onLeftClick(e.shiftKey);
   };
 
@@ -460,6 +469,25 @@ export class ViewController {
     if (this.windowStart) { this.windowStart = null; this.requestFrame(); return; }
     if (this.exitNavMode()) return;
     this.engine.submitText('');
+  }
+
+  /** Double-click with no command: edit text and dimensions in place (TEXTEDIT), open Properties for anything else. */
+  private onDoubleClick(s: Vec2): boolean {
+    const h = this.pick(s);
+    if (!h || !this.cursorWorld) return false;
+    const e = this.doc.get(h);
+    if (!e) return false;
+    if (e.type === 'TEXT' || isDimension(e)) {
+      this.windowStart = null;
+      this.engine.run('TEXTEDIT');
+      this.engine.submitEntity(h, this.cursorWorld);
+      return true;
+    }
+    this.cb.onSelectionChange([h]);
+    this.engine.run('PROPERTIES');
+    this.cb.onSelectionChange([h]);
+    this.requestFrame();
+    return true;
   }
 
   private onLeftClick(shift: boolean): void {
@@ -497,7 +525,11 @@ export class ViewController {
 
   private applySelection(handles: Handle[], remove: boolean): void {
     if (this.engine.state.prompt?.type === 'select') {
-      if (!remove) this.engine.submitSelection(handles);
+      if (!remove) { this.engine.submitSelection(handles); return; }
+      // Shift+pick removes from the selection set, as in AutoCAD.
+      this.engine.submitText('R');
+      this.engine.submitSelection(handles);
+      this.engine.submitText('A');
       return;
     }
     const cur = new Set(this.cb.getSelection());
@@ -687,7 +719,7 @@ export class ViewController {
     this.drawPreview(ctx);
     this.drawSelectionWindow(ctx);
     this.drawSnapMarker(ctx);
-    this.drawUcsIcon(ctx);
+    if (this.doc.sysvars.UCSICON !== 0) this.drawUcsIcon(ctx);
     this.drawCrosshair(ctx);
     this.updateCube();
   }
