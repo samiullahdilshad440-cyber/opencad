@@ -56,7 +56,7 @@ describe('LINE', () => {
   it('invalid input re-prompts without advancing', () => {
     const { engine, type } = session();
     type('L', 'hello');
-    expect(engine.history).toContain('Invalid point.');
+    expect(engine.history.some((l) => l.startsWith('Invalid point.'))).toBe(true);
     expect(engine.state.promptText).toBe('Specify first point:');
   });
 

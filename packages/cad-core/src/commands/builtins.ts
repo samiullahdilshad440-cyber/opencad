@@ -1088,9 +1088,20 @@ const ZOOM: CommandDefinition = {
   },
 };
 const PAN: CommandDefinition = { name: 'PAN', noUndo: true, transparent: true, *run(ctx) { ctx.host.view?.({ type: 'pan' }); } };
+/** HELP (F1): the help panel, opened at the command in progress; without a panel, a short guide at the command line. */
+const HELP: CommandDefinition = {
+  name: 'HELP', noUndo: true, transparent: true,
+  *run(ctx) {
+    if (ctx.host.openPanel) { ctx.host.openPanel('help'); return; }
+    ctx.print('Type a command name (or its alias, e.g. L for LINE) and press Enter. Enter or Space repeats the last command; Esc cancels.');
+    ctx.print('Points: click, or type x,y (10,20), @dx,dy (@50,0) or @distance<angle (@100<45). F3 Osnap, F8 Ortho, F10 Polar.');
+  },
+};
+
 const REGEN: CommandDefinition = { name: 'REGEN', noUndo: true, *run(ctx) { ctx.host.view?.({ type: 'regen' }); ctx.print('Regenerating model.'); } };
 
 export const BUILTIN_COMMANDS: CommandDefinition[] = [
+  HELP,
   LINE, XLINE, RAY, CIRCLE, ARC, PLINE, RECTANG, POLYGON, POINT,
   ERASE, MOVE, COPY, ROTATE, SCALE, MIRROR, OFFSET, TRIM, EXTEND, FILLET,
   UNDO, U, REDO, toggle('ORTHO', 'ORTHOMODE'), toggle('SNAP', 'SNAPMODE'), toggle('GRID', 'GRIDMODE'),

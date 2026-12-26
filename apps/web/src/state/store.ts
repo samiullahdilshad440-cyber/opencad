@@ -38,6 +38,7 @@ export interface UiState {
   showProperties: boolean;
   showToolPalettes: boolean;
   showShortcuts: boolean;
+  showHelp: boolean;
   historyExpanded: boolean;
   appMenuOpen: boolean;
   /** Current viewport's visual style (VSCURRENT) and view facts reported by the ViewController. */
@@ -69,6 +70,8 @@ export const host: CommandHost = {
     else if (name === 'properties') useUi.getState().set('showProperties', true);
     else if (name === 'toolpalettes') useUi.getState().set('showToolPalettes', true);
     else if (name === 'shortcuts') useUi.getState().set('showShortcuts', true);
+    else if (name === 'help') useUi.getState().set('showHelp', true);
+    else if (name === 'recovery') void import('../cloud/cloud').then((m) => m.showRecovery());
     else useUi.getState().set('settingsPanel', name);
   },
   editAttributes(h) { useUi.getState().set('attribEdit', h); },
@@ -91,6 +94,7 @@ export const setPlotDialogOpener = (fn: () => void) => { openPlotDialog = fn; };
 const PROPERTIES_COMMAND = { name: 'PROPERTIES', noUndo: true, *run() { host.openPanel?.('properties'); } };
 const TOOLPALETTES_COMMAND = { name: 'TOOLPALETTES', noUndo: true, *run() { host.openPanel?.('toolpalettes'); } };
 /** CUI: the customisable parts of the interface are keyboard shortcuts, tool palettes, aliases and action macros. */
+const DRAWINGRECOVERY_COMMAND = { name: 'DRAWINGRECOVERY', noUndo: true, *run() { host.openPanel?.('recovery'); } };
 const CUI_COMMAND = { name: 'CUI', noUndo: true, *run() { host.openPanel?.('shortcuts'); } };
 const TOOLPALETTESCLOSE_COMMAND = { name: 'TOOLPALETTESCLOSE', noUndo: true, *run() { useUi.getState().set('showToolPalettes', false); } };
 /** Viewport chrome toggles (View tab → Viewport Tools). */
@@ -127,7 +131,7 @@ const createEngine = (doc: CadDocument) => {
       if (!opts.dash) { host.openPanel?.('layers'); return; }
       yield* builtinLayer.run(ctx, opts);
     },
-  }, PROPERTIES_COMMAND, TOOLPALETTES_COMMAND, TOOLPALETTESCLOSE_COMMAND, CUI_COMMAND, toggleCommand('NAVVCUBE', 'showViewCube', 'ViewCube'), toggleCommand('NAVBAR', 'showNavBar', 'Navigation bar'));
+  }, PROPERTIES_COMMAND, TOOLPALETTES_COMMAND, TOOLPALETTESCLOSE_COMMAND, CUI_COMMAND, DRAWINGRECOVERY_COMMAND, toggleCommand('NAVVCUBE', 'showViewCube', 'ViewCube'), toggleCommand('NAVBAR', 'showNavBar', 'Navigation bar'));
   if (uiCommands.length) engine.register(...uiCommands);
   return engine;
 };
@@ -193,6 +197,7 @@ export const useUi = create<UiState>((set, get) => ({
   showProperties: true,
   showToolPalettes: false,
   showShortcuts: false,
+  showHelp: false,
   historyExpanded: false,
   appMenuOpen: false,
   visualStyle: '2dwireframe',

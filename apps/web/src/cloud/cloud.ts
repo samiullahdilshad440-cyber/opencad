@@ -61,7 +61,11 @@ export const initCloud = async () => {
   useCloud.setState({ ready: true, providers });
   // Unsaved or unsynced work from last time comes first.
   const recoverable = await listRecovery();
-  if (recoverable.length) {
+  // "Decide later" postpones the drawings it was shown: they come back only once something newer needs recovering.
+  const later = recoveryLater();
+  if (recoverable.length && recoverable.every((r) => (later[r.key] ?? -1) >= r.savedAt)) {
+    useUi.getState().engine.print(`${recoverable.length} recovered drawing${recoverable.length === 1 ? ' is' : 's are'} waiting. Type DRAWINGRECOVERY to open or discard ${recoverable.length === 1 ? 'it' : 'them'}.`);
+  } else if (recoverable.length) {
     pauseRecoveryWriter(true);
     startRecoveryWriter();
     useCloud.setState({ dialog: 'recovery' });
@@ -160,6 +164,23 @@ export const openRecovered = async (rec: RecoveryRecord) => {
 };
 
 export const finishRecovery = () => useCloud.setState({ dialog: null });
+
+const LATER = 'opencad.recovery.later';
+const recoveryLater = (): Record<string, number> => { try { return JSON.parse(localStorage.getItem(LATER) ?? '{}') as Record<string, number>; } catch { return {}; } };
+/** "Decide later": don't ask about these drawings again on the next start (DRAWINGRECOVERY still opens them). */
+export const postponeRecovery = async () => {
+  const map: Record<string, number> = {};
+  for (const r of await listRecovery()) map[r.key] = r.savedAt;
+  try { localStorage.setItem(LATER, JSON.stringify(map)); } catch { /* storage blocked: it asks again next time */ }
+  finishRecovery();
+};
+/** DRAWINGRECOVERY: show the recovery list (or say there is nothing to recover). */
+export const showRecovery = async () => {
+  const items = await listRecovery();
+  if (!items.length) { useUi.getState().engine.print('No drawings to recover.'); return; }
+  pauseRecoveryWriter(true);
+  useCloud.setState({ dialog: 'recovery' });
+};
 // However the recovery dialog closes, recording resumes.
 useCloud.subscribe((s, prev) => { if (prev.dialog === 'recovery' && s.dialog !== 'recovery') pauseRecoveryWriter(false); });
 

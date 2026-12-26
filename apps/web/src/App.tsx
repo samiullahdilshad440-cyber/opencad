@@ -5,6 +5,7 @@ import './cloud/commands';
 import { CloudDialogs } from './ui/dialogs/CloudDialogs';
 import { SettingsDialog } from './ui/dialogs/SettingsDialog';
 import { ShortcutsDialog } from './ui/dialogs/ShortcutsDialog';
+import { HelpDialog } from './ui/dialogs/HelpDialog';
 import { AttributeDialog } from './ui/dialogs/AttributeDialog';
 import { TextEditorDialog } from './ui/dialogs/TextEditorDialog';
 import { Ribbon } from './ui/ribbon/Ribbon';
@@ -48,6 +49,7 @@ export const App = () => {
       <CloudDialogs />
       <SettingsDialog />
       <ShortcutsDialog />
+      <HelpDialog />
       <AttributeDialog />
       <TextEditorDialog />
     </div>

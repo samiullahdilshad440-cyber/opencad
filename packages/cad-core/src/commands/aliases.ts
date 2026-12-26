@@ -10,7 +10,7 @@ export const DEFAULT_ALIASES: Readonly<Record<string, string>> = {
   A: 'ARC', C: 'CIRCLE', EL: 'ELLIPSE', SPL: 'SPLINE', PO: 'POINT', DO: 'DONUT',
   GCON: 'GEOMCONSTRAINT', DCON: 'DIMCONSTRAINT', DELCON: 'DELCONSTRAINT', PAR: 'PARAMETERS', CBAR: 'CONSTRAINTBAR',
   H: 'HATCH', GD: 'GRADIENT', REG: 'REGION', BO: 'BOUNDARY', T: 'MTEXT', MT: 'MTEXT', DT: 'TEXT',
-  B: 'BLOCK', I: 'INSERT', BE: 'BEDIT', XR: 'XREF', IAT: 'IMAGEATTACH', ICL: 'IMAGECLIP', IAD: 'IMAGEADJUST', IM: 'IMAGE', TP: 'TOOLPALETTES', DIV: 'DIVIDE', ME: 'MEASURE',
+  B: 'BLOCK', I: 'INSERT', BE: 'BEDIT', XR: 'XREF', IAT: 'IMAGEATTACH', ICL: 'IMAGECLIP', IAD: 'IMAGEADJUST', IM: 'IMAGE', TP: 'TOOLPALETTES', '?': 'HELP', DIV: 'DIVIDE', ME: 'MEASURE',
   // Annotate
   DLI: 'DIMLINEAR', DAL: 'DIMALIGNED', DAN: 'DIMANGULAR', DRA: 'DIMRADIUS', DDI: 'DIMDIAMETER',
   DOR: 'DIMORDINATE', DIM: 'DIM', LE: 'QLEADER', MLD: 'MLEADER', D: 'DIMSTYLE', ST: 'STYLE',
@@ -124,6 +124,37 @@ export class AliasRegistry {
     return command ? { command, transparent, dash } : null;
   }
 
+  /** Every command name the registry knows, sorted. */
+  commandNames(): string[] { return [...this.commands].sort(); }
+
+  /** The aliases that run a command (L for LINE…). */
+  aliasesFor(command: string): string[] {
+    const c = command.toUpperCase();
+    return [...this.aliases].filter(([, v]) => v === c).map(([a]) => a).sort((a, b) => a.length - b.length || a.localeCompare(b));
+  }
+
+  /**
+   * Commands that look like a mistyped name ("LNIE" → LINE): a small edit
+   * distance (letters swapped, missing, extra or wrong) to a command or alias.
+   */
+  closest(raw: string, limit = 3): string[] {
+    const s = raw.trim().toUpperCase().replace(/^['_.-]+/, '');
+    if (s.length < 2) return [];
+    const max = s.length <= 3 ? 1 : 2;
+    const scored = new Map<string, number>();
+    const consider = (name: string, command: string) => {
+      if (Math.abs(name.length - s.length) > max) return;
+      const d = editDistance(s, name);
+      if (d <= max && d < (scored.get(command) ?? Infinity)) scored.set(command, d);
+    };
+    for (const c of this.commands) consider(c, c);
+    for (const [a, c] of this.aliases) if (a.length >= 2) consider(a, c);
+    // Only the closest matches: one letter off beats two.
+    const best = Math.min(...scored.values());
+    return [...scored].filter(([, d]) => d === best).sort((a, b) => a[1] - b[1] || (this.usage.get(b[0]) ?? 0) - (this.usage.get(a[0]) ?? 0) || a[0].length - b[0].length || a[0].localeCompare(b[0]))
+      .slice(0, limit).map(([c]) => c);
+  }
+
   noteUsage(command: string): void { this.usage.set(command, (this.usage.get(command) ?? 0) + 1); }
 
   /** AutoComplete suggestions: exact alias first, then prefix matches by usage then alphabetically. */
@@ -145,3 +176,18 @@ export class AliasRegistry {
     return out.slice(0, limit);
   }
 }
+
+/** Edit distance with swaps of neighbouring letters counted as one edit. */
+export const editDistance = (a: string, b: string): number => {
+  const d: number[][] = Array.from({ length: a.length + 1 }, (_, i) => [i, ...Array<number>(b.length).fill(0)]);
+  for (let j = 1; j <= b.length; j++) d[0]![j] = j;
+  for (let i = 1; i <= a.length; i++) {
+    for (let j = 1; j <= b.length; j++) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      let v = Math.min(d[i - 1]![j]! + 1, d[i]![j - 1]! + 1, d[i - 1]![j - 1]! + cost);
+      if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) v = Math.min(v, d[i - 2]![j - 2]! + 1);
+      d[i]![j] = v;
+    }
+  }
+  return d[a.length]![b.length]!;
+};

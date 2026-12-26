@@ -30,6 +30,13 @@ I reviewed OpenCAD as a working draftsperson would use it every day: drawing, ed
 6. **Text gaps.** MTEXT has no dynamic (auto-height) columns and no automatic renumbering when you insert a list item. Fields cover dates, the file name, the layout name, system variables and object area, length, perimeter, radius and diameter, and update with UPDATEFIELD (not automatically on save or plot). DXF export writes MTEXT as plain lines of text.
 7. **Interface customisation.** You can add your own ribbon tab, but the standard ribbon tabs and menus can't be rearranged.
 
+## Help for beginners (added after the review)
+
+- F1, HELP, ? or the ? button in the title bar opens Help. It has a Getting started guide (running commands, typing points, snaps, selecting, viewing, layers and printing) and a searchable list of every command with its aliases, what it does and where it is on the ribbon. Pressed during a command, it opens at that command.
+- A mistyped command suggests the closest ones ("Unknown command "LNIE". Did you mean LINE?").
+- Wrong input explains what the prompt accepts, e.g. "Invalid point. Click in the drawing, or type x,y (10,20), @dx,dy … or @distance<angle (@100<45)", and lists the options when an option is mistyped.
+- "Decide later" in Drawing Recovery no longer asks again on every start. The command line says when recovered drawings are waiting, and DRAWINGRECOVERY opens the list.
+
 ## Viewport visual styles (added after the review)
 
 - Inside a layout viewport (MSPACE), VSCURRENT or the [visual style] menu sets that viewport's own style, so one viewport can be shaded Conceptual while another shows a 2D wireframe plan. The style is saved with the viewport.

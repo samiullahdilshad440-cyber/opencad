@@ -28,6 +28,7 @@ export const installKeyboard = () => {
       return;
     }
     if (FKEYS[e.key]) { e.preventDefault(); s.toggle(FKEYS[e.key]!); return; }
+    if (e.key === 'F1') { e.preventDefault(); s.set('showHelp', !s.showHelp); return; }
     if (e.key === 'F2') { e.preventDefault(); s.set('historyExpanded', !s.historyExpanded); return; }
 
     const mod = e.ctrlKey || e.metaKey;

@@ -83,7 +83,11 @@ export const TitleBar = memo(function TitleBar() {
       <div className="flex-1 text-center text-[12px] text-ink-dim truncate">
         OpenCAD — <span className="text-ink">{fileName}{dirty ? '*' : ''}</span>
       </div>
-      <div className="min-w-[200px] flex justify-end"><AccountArea /></div>
+      <div className="min-w-[200px] flex justify-end items-center gap-1">
+        <button title="Help (F1)" aria-label="Help" onClick={() => useUi.getState().set('showHelp', true)}
+          className="w-6 h-6 rounded-full border border-chrome-500 text-[13px] font-semibold text-ink-dim hover:text-white hover:bg-chrome-600">?</button>
+        <AccountArea />
+      </div>
     </div>
   );
 });

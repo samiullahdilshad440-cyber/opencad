@@ -2,7 +2,7 @@ import { useEffect, useState, type FormEvent, type ReactNode } from 'react';
 import type { PaperSize } from '@opencad/cad-io';
 import { getLayout, PLOT_STYLES } from '@opencad/cad-core';
 import {
-  deleteProject, doSignIn, doSignOut, doSignUp, finishRecovery, listMembers, listProjects, listRevisions, openProject, openRecovered, reloadLatest, renameProject,
+  deleteProject, doSignIn, doSignOut, doSignUp, finishRecovery, listMembers, postponeRecovery, listProjects, listRevisions, openProject, openRecovered, reloadLatest, renameProject,
   restoreRevision, saveAsCloudProject, shareWith, startServerExport, unshare, uploadForImport, useCloud,
   type CloudProject, type JobStatus, type Member, type Revision,
 } from '../../cloud/cloud';
@@ -324,7 +324,7 @@ const RecoveryDialog = () => {
           );
         })}
       </ul>
-      <div className="flex justify-end"><button className={btn} onClick={finishRecovery}>Decide later</button></div>
+      <div className="flex justify-end"><button className={btn} onClick={() => void postponeRecovery()} title="Keep these for now and don't ask on every start. Type DRAWINGRECOVERY to come back to them.">Decide later</button></div>
     </Modal>
   );
 };

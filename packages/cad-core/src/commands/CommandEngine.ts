@@ -245,7 +245,12 @@ export class CommandEngine {
       const m = Object.entries(macroList(this.doc)).find(([n]) => n.toUpperCase() === input.trim().toUpperCase());
       if (m) { this.print(`Command: ${m[0]}`); this.playMacro(m[1]); this.print(`Action macro ${m[0]} played.`); return true; }
     }
-    if (!r) { this.print(`Unknown command "${input.trim().toUpperCase()}".  Press F1 for help.`); return false; }
+    if (!r) {
+      const near = this.aliases.closest(input).filter((c) => this.defs.has(c));
+      const hint = near.length ? `  Did you mean ${near.length === 1 ? near[0] : `${near.slice(0, -1).join(', ')} or ${near.at(-1)}`}?` : '';
+      this.print(`Unknown command "${input.trim().toUpperCase()}".${hint}  Type HELP or press F1 for help.`);
+      return false;
+    }
     const def = this.defs.get(r.command);
     if (!def) { this.print(`${r.command} is not available yet in this build.`); return false; }
     let nested = false;
@@ -380,7 +385,7 @@ export class CommandEngine {
             return;
           }
           const r = this.parsePointText(text, p.base);
-          if (!r) return p.acceptText ? this.step({ kind: 'string', value: text }) : this.invalid('Invalid point.');
+          if (!r) return p.acceptText ? this.step({ kind: 'string', value: text }) : this.invalid('Invalid point. Click in the drawing, or type x,y (10,20), @dx,dy from the last point (@50,0), or @distance<angle (@100<45).');
           return this.acceptPoint(r);
         }
         case 'distance': {
@@ -388,25 +393,25 @@ export class CommandEngine {
           if (Number.isFinite(n)) return this.step({ kind: 'number', value: n });
           const pt = this.parsePointText(text, p.base);
           if (pt && p.base) return this.step({ kind: 'number', value: dist(p.base, pt) });
-          return this.invalid('Requires numeric distance or two points.');
+          return this.invalid('Requires a distance (for example 25), or pick two points.');
         }
         case 'angle': {
           const n = Number(text);
           if (Number.isFinite(n)) return this.step({ kind: 'number', value: deg2rad(n) });
-          return this.invalid('Requires valid numeric angle or second point.');
+          return this.invalid('Requires an angle in degrees (for example 45), or pick a second point.');
         }
         case 'integer': {
           const n = Number(text);
           if (Number.isInteger(n)) return this.step({ kind: 'number', value: n });
-          return this.invalid('Requires an integer value.');
+          return this.invalid('Requires a whole number (for example 6).');
         }
         case 'string':
           return this.step({ kind: 'string', value: raw.replace(/^\s+/, '') });
         case 'keyword':
-          return this.invalid('Invalid option keyword.');
+          return this.invalid(p.keywords?.length ? `Invalid option. Type one of: ${p.keywords.map((k) => (typeof k === 'string' ? k : k.display)).join(', ')} (the capital letters are enough), or press Esc.` : 'Invalid option keyword.');
         case 'select': {
           const handles = this.textSelection(text);
-          if (handles === null) return this.invalid('*Invalid selection*');
+          if (handles === null) return this.invalid('*Invalid selection*  Click objects or drag a window around them, or type L (last), P (previous) or ALL; press Enter when done.');
           return this.step({ kind: 'selection', handles });
         }
         case 'entity':
