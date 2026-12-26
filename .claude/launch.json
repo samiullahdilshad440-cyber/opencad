@@ -20,6 +20,21 @@
         "dev"
       ],
       "port": 4000
+    },
+    {
+      "name": "web-prod",
+      "runtimeExecutable": "pnpm",
+      "runtimeArgs": [
+        "--filter",
+        "@opencad/web",
+        "exec",
+        "vite",
+        "preview",
+        "--port",
+        "5175",
+        "--strictPort"
+      ],
+      "port": 5175
     }
   ]
 }

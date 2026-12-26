@@ -72,7 +72,7 @@ export const COMMAND_HELP: Record<string, string> = {
   OSNAP: 'Chooses which object snaps (endpoint, midpoint, centre…) are on. F3 turns them on or off.',
   DSETTINGS: 'Drafting settings: snap, grid, polar tracking and object snaps.',
   OPTIONS: 'Program settings.',
-  SAVE: 'Saves the drawing (Ctrl+S).',
+  SAVE: 'Saves the drawing as an .ocad file on your computer (Ctrl+S).',
   SAVEAS: 'Saves the drawing under a new name (Ctrl+Shift+S).',
   OPEN: 'Opens a drawing (Ctrl+O). DXF files from other CAD programs open too.',
   NEW: 'Starts a new drawing (Ctrl+N).',
@@ -140,6 +140,6 @@ export const GUIDE: { title: string; lines: string[] }[] = [
   { title: 'Layers, printing and files', lines: [
     'Put objects on layers (LAYER) to control colour, linetype and visibility in groups.',
     'Layouts (the tabs at the bottom) are paper sheets with viewports onto the model. PLOT prints or makes a PDF.',
-    'Drawings save in your browser (Ctrl+S). EXPORT writes DXF for other CAD programs, SVG or PDF. OPEN reads DXF.',
+    'Ctrl+S saves the drawing as a file on your computer, and OPEN reads it back (DXF files from other CAD programs too). EXPORT writes DXF, SVG or PDF. Unsaved work is kept in the browser in case it closes.',
   ] },
 ];

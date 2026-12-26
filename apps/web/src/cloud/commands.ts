@@ -2,6 +2,7 @@ import { clipboard, type CadEntity, type CommandDefinition } from '@opencad/cad-
 import { confirmDiscard, openDrawing, saveDrawing } from '../state/actions';
 import { registerUiCommands, setPlotDialogOpener, useUi } from '../state/store';
 import { useCloud, type Dialog } from './cloud';
+import { CLOUD_ENABLED } from './config';
 import { attachDrawing, exportLocal, importDxfLocal, pickFile } from './localFiles';
 
 const instant = (name: string, description: string, fn: () => void): CommandDefinition => ({
@@ -10,6 +11,10 @@ const instant = (name: string, description: string, fn: () => void): CommandDefi
   *run() { fn(); },
 });
 const dialog = (d: Exclude<Dialog, null>) => () => {
+  if (!CLOUD_ENABLED && d !== 'export') {
+    useUi.getState().engine.print('Accounts, cloud drawings and sharing are not available on this site. Ctrl+S saves the drawing as a file on this computer (OPEN reads it back); EXPORT writes DXF or PDF.');
+    return;
+  }
   const { user, set } = useCloud.getState();
   set('dialog', !user && d !== 'export' ? 'signin' : d);
 };

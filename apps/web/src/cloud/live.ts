@@ -1,3 +1,4 @@
+import { LIVE_URL } from './config';
 import { CollabClient, type CadDocument, type CollabState, type Handle, type PeerInfo, type Role, type ServerMessage, type Vec2 } from '@opencad/cad-core';
 import { create } from 'zustand';
 import { setCursorListener, view } from '../cad/viewRef';
@@ -101,7 +102,7 @@ class LiveSession {
       return;
     }
     if (this.stopped) return;
-    const ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}${url}`);
+    const ws = new WebSocket(LIVE_URL ? `${LIVE_URL}${url}` : `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}${url}`);
     this.ws = ws;
     ws.onopen = () => {
       this.attempt = 0;

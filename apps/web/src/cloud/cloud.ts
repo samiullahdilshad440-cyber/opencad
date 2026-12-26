@@ -1,3 +1,4 @@
+import { CLOUD_ENABLED } from './config';
 import { diffToSnapshot, SHARED_SYSVARS, type CadDocument, type CollabState, type DocumentSnapshot } from '@opencad/cad-core';
 import { create } from 'zustand';
 import { useUi } from '../state/store';
@@ -54,10 +55,11 @@ export const initCloud = async () => {
   // Google sign-in lands here with #auth=google; errors with #auth-error=…
   const hash = new URLSearchParams(location.hash.slice(1));
   if (hash.has('auth') || hash.has('auth-error')) history.replaceState(null, '', location.pathname + location.search);
-  const [, providers] = await Promise.all([
+  // A drawing-only site (VITE_CLOUD=off) has no server to ask.
+  const [, providers] = CLOUD_ENABLED ? await Promise.all([
     refreshSession(),
     api<{ password: boolean; google: boolean }>('/v1/auth/providers').then((r) => r.data).catch(() => null),
-  ]);
+  ]) : [null, null];
   useCloud.setState({ ready: true, providers });
   // Unsaved or unsynced work from last time comes first.
   const recoverable = await listRecovery();

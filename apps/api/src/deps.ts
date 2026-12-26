@@ -32,7 +32,7 @@ export const createDeps = async (config: Config, opts: { memory?: boolean } = {}
   const dataDir = resolve(config.DATA_DIR);
   if (!opts.memory) await mkdir(dataDir, { recursive: true });
 
-  const sql = config.DATABASE_URL ? await createPostgres(config.DATABASE_URL) : await createPglite(opts.memory ? undefined : join(dataDir, 'pg'));
+  const sql = config.DATABASE_URL ? await createPostgres(config.DATABASE_URL, config.DATABASE_CA_CERT) : await createPglite(opts.memory ? undefined : join(dataDir, 'pg'));
   await migrate(sql);
 
   const signer = { baseUrl: config.API_PUBLIC_URL, secret: config.fileUrlSecret };

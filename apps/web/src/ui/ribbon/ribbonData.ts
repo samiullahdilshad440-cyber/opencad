@@ -1,5 +1,6 @@
 import type { Workspace } from '../../state/store';
 import type { CustomRibbon } from '../shell/shortcuts';
+import { CLOUD_ENABLED } from '../../cloud/config';
 
 /**
  * Ribbon layout as data. Tab, panel and tool grouping follows the standard
@@ -161,7 +162,9 @@ const MODELING_3D: RibbonTab[] = [
 
 /** The workspace's tabs, plus the user's own tab (CUI → Ribbon) when it has buttons. */
 export const ribbonFor = (w: Workspace, custom?: CustomRibbon): RibbonTab[] => {
-  const tabs = w === '3D Modeling' ? MODELING_3D : DRAFTING;
+  const all = w === '3D Modeling' ? MODELING_3D : DRAFTING;
+  // Sharing needs the server.
+  const tabs = CLOUD_ENABLED ? all : all.filter((t) => t.name !== 'Collaborate');
   const panels = custom?.panels.filter((p) => p.tools.length) ?? [];
   if (!panels.length) return tabs;
   // A button for a command that the standard ribbon has takes that button's icon.

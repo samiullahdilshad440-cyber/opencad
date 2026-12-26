@@ -1,0 +1,45 @@
+# Render blueprint for the OpenCAD API (accounts, cloud drawings, live collaboration).
+# Render → New → Blueprint → pick this repository. Fill in the values marked
+# sync: false in Render's dashboard; never commit them.
+services:
+  - type: web
+    name: opencad-api
+    runtime: node
+    plan: free
+    buildCommand: corepack enable && pnpm install --frozen-lockfile && pnpm turbo run build --filter=@opencad/api^...
+    startCommand: pnpm --filter @opencad/api start
+    healthCheckPath: /healthz
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      - key: NODE_ENV
+        value: production
+      - key: TRUST_PROXY
+        value: "true"
+      # The Vercel site, e.g. https://opencad.vercel.app (the site proxies /v1 here).
+      - key: WEB_ORIGIN
+        sync: false
+      # Same as WEB_ORIGIN: links and cookies go through the site's /v1 proxy.
+      - key: API_PUBLIC_URL
+        sync: false
+      # Supabase → Connect → Session pooler connection string (IPv4).
+      - key: DATABASE_URL
+        sync: false
+      # Supabase → Project Settings → Database → SSL certificate (PEM; \n for line breaks is fine).
+      - key: DATABASE_CA_CERT
+        sync: false
+      # Supabase → Storage → S3 connection: endpoint, region and an access key pair; bucket created in Storage.
+      - key: S3_ENDPOINT
+        sync: false
+      - key: S3_REGION
+        sync: false
+      - key: S3_BUCKET
+        sync: false
+      - key: S3_ACCESS_KEY
+        sync: false
+      - key: S3_SECRET_KEY
+        sync: false
+      - key: JWT_ACCESS_SECRET
+        generateValue: true
+      - key: FILE_URL_SECRET
+        generateValue: true

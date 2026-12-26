@@ -174,3 +174,7 @@ for (const t of ['L', '0,0', '@100,0', '@50<90', 'C']) engine.submitText(t);   /
 - **Input:** `x,y`, `@dx,dy`, `d<a`, `@d<a`, `#x,y`, `@`, direct distance entry, Enter repeats the last command, ESC keeps finished work, keyword shortcuts, ORTHO.
 - **OSNAP:** END, MID, CEN, GCE, NOD, QUA, INT, APP, EXT, INS, PER, TAN, NEA, PAR, with OSMODE bit values, typed overrides and ranked candidates for Tab cycling. Polar tracking and grid snap helpers.
 - **Document:** invertible ops (the same vocabulary used for undo, WebSocket sync and the revision log), transactional undo groups, batched change events, R-tree index, layer rules (locked, frozen, current, layer 0), JSON snapshots.
+
+## Licence
+
+OpenCAD is free and open source under the [MIT License](LICENSE): anyone may use, copy, change and share it, including for school and commercial work. The libraries it uses are MIT or Apache-2.0 licensed.

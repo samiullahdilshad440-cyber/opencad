@@ -17,6 +17,12 @@ const Env = z.object({
   API_PUBLIC_URL: optionalUrl,
   WEB_ORIGIN: z.string().url().default('http://localhost:5174'),
   DATABASE_URL: optionalUrl,
+  /**
+   * TLS to the database. Supabase and most hosted Postgres sign with their own
+   * certificate authority: put its PEM in DATABASE_CA_CERT (Supabase: Project
+   * Settings → Database → SSL Configuration → Download certificate).
+   */
+  DATABASE_CA_CERT: optionalStr,
   REDIS_URL: optionalUrl,
   DATA_DIR: z.string().default('.data'),
   S3_ENDPOINT: optionalUrl,
@@ -47,14 +53,16 @@ const Env = z.object({
 export type Config = Omit<z.infer<typeof Env>, 'API_PUBLIC_URL'> & { API_PUBLIC_URL: string; jwtSecret: string; fileUrlSecret: string; secureCookies: boolean };
 
 export const loadConfig = (env: NodeJS.ProcessEnv = process.env): Config => {
-  const c = Env.parse(env);
+  // Hosts such as Render hand the port over in PORT.
+  const c = Env.parse({ ...env, API_PORT: env.API_PORT || env.PORT });
   const prod = c.NODE_ENV === 'production';
   const secret = (v: string | undefined, name: string) => {
     if (v && v.length >= 32) return v;
     if (prod) throw new Error(`${name} must be set to at least 32 characters in production`);
     return randomBytes(32).toString('base64url');
   };
-  if (prod && (!c.DATABASE_URL || !c.REDIS_URL || !c.S3_BUCKET)) throw new Error('DATABASE_URL, REDIS_URL and S3_BUCKET are required in production');
+  // Redis is optional: one API instance keeps rate limits and jobs in memory.
+  if (prod && (!c.DATABASE_URL || !c.S3_BUCKET)) throw new Error('DATABASE_URL and S3_BUCKET are required in production');
   const publicUrl = c.API_PUBLIC_URL ?? (prod ? `http://localhost:${c.API_PORT}` : c.WEB_ORIGIN);
   return {
     ...c,

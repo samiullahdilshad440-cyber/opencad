@@ -1,3 +1,4 @@
+import { CLOUD_ENABLED } from '../../cloud/config';
 import { useEffect, useState, type FormEvent, type ReactNode } from 'react';
 import type { PaperSize } from '@opencad/cad-io';
 import { getLayout, PLOT_STYLES } from '@opencad/cad-core';
@@ -343,7 +344,9 @@ export const CloudDialogs = () => {
 };
 
 /** Title-bar account button + save status. */
-export const AccountArea = () => {
+export const AccountArea = () => (CLOUD_ENABLED ? <Account /> : null);
+
+const Account = () => {
   const user = useCloud((s) => s.user);
   const ready = useCloud((s) => s.ready);
   const project = useCloud((s) => s.project);
