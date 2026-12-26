@@ -53,7 +53,8 @@ const rows: Partial<Record<EntityType, Row<CadEntity>[]>> = {
     { label: 'Position Y', get: (e: Pt) => e.position.y, set: (e: Pt, v) => ({ ...e, position: { ...e.position, y: v } }) },
   ]),
   '3DSOLID': R<So>([
-    { label: 'Solid type', get: (e: So) => e.shape.kind[0] + e.shape.kind.slice(1).toLowerCase() },
+    { label: 'Solid type', get: (e: So) => (e.shape.kind === 'SUBD' ? `Mesh (${e.shape.faces.length} faces)` : e.shape.kind[0] + e.shape.kind.slice(1).toLowerCase()) },
+    { label: 'Smoothness', get: (e: So) => (e.shape.kind === 'SUBD' ? `Level ${e.shape.level}` : 'None') },
     { label: 'Position X', get: (e: So) => e.matrix[12]! },
     { label: 'Position Y', get: (e: So) => e.matrix[13]! },
     { label: 'Position Z', get: (e: So) => e.matrix[14]! },

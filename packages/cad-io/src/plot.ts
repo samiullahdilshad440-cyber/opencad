@@ -1,6 +1,6 @@
 import {
   annoScale, annoVisible, colorRgb, effectiveColor, imageData, imageFrameMode, isImage, effectiveLineweight, effectiveLinetype, entityBBox, hatchRings, hatchSegments, INFINITE_EXTENT, leafEntities, linetypePattern,
-  isWidePolyline, normAngle, patternUnit, widePolylinePolygons, toPrims, transformEntity, viewportAffine, viewportModelWindow, vportBox, vportOutline, vpFrozen, DEFAULT_PAPER,
+  isWidePolyline, normAngle, patternUnit, widePolylinePolygons, toPrims, transformEntity, viewportAffine, viewportModelWindow, vportAxes, vportIsPlan, solidWorldMesh, vportBox, vportOutline, vpFrozen, DEFAULT_PAPER,
   type BBox, type CadEntity, type DocumentSnapshot, type Layer, type LayoutDef, type ViewportEntity,
 } from '@opencad/cad-core';
 
@@ -210,12 +210,50 @@ const layoutPlotList = (snap: DocumentSnapshot, layout: string, opts: PlotOption
       return b.maxX >= win.minX && b.minX <= win.maxX && b.maxY >= win.minY && b.minY <= win.maxY;
     });
     // Annotative objects at this viewport's scale (or hidden: ANNOALLVISIBLE = 0).
-    const placed = inside.map((e) => annoVisible(snap, e, 1 / vp.vport.scale)).filter((e): e is CadEntity => !!e).flatMap((e) => leaves(e, layers)).filter((e) => !vpFrozen(vp, e.layer)).map((e) => transformEntity(e, m));
+    // A 3D view maps circles to ellipses: curves are flattened first so the projection stays exact.
+    const skew = !vportIsPlan(vp);
+    const placed = inside.map((e) => annoVisible(snap, e, 1 / vp.vport.scale)).filter((e): e is CadEntity => !!e).flatMap((e) => leaves(e, layers))
+      .filter((e) => !vpFrozen(vp, e.layer)).flatMap((e) => (skew && e.type === '3DSOLID' ? projectSolid(e, vp) : [transformEntity(skew ? flattenCurves(e) : e, m)]));
     emitItems(snap, placed, layers, opts, box, items, clipTo);
   }
   const paperEnts = snap.entities.filter((e) => e.space === layout && visibleLayer(layers.get(e.layer))).flatMap((e) => leaves(e, layers));
   emitItems(snap, paperEnts, layers, opts, { minX: 0, minY: 0, maxX: paper.w, maxY: paper.h }, items);
   return { items, minX: 0, minY: 0, maxX: paper.w, maxY: paper.h, sheet: { name: paper.name, w: paper.w, h: paper.h } };
+};
+
+/** A solid's display edges projected through a 3D viewport onto the sheet (Z included). */
+const projectSolid = (e: Extract<CadEntity, { type: '3DSOLID' }>, vp: ViewportEntity): CadEntity[] => {
+  const b = vportBox(vp), s = vp.vport.scale, { right: r, up: u } = vportAxes(vp);
+  const cx = (b.minX + b.maxX) / 2, cy = (b.minY + b.maxY) / 2;
+  const T = [vp.vport.center.x, vp.vport.center.y, vp.vport.view?.z ?? 0];
+  const P = (x: number, y: number, z: number) => {
+    const d = [x - T[0]!, y - T[1]!, z - T[2]!];
+    return { x: cx + s * (d[0]! * r[0] + d[1]! * r[1] + d[2]! * r[2]), y: cy + s * (d[0]! * u[0] + d[1]! * u[1] + d[2]! * u[2]) };
+  };
+  const { handle, layer, color, linetype, lineweight } = e;
+  const out: CadEntity[] = [];
+  for (const poly of solidWorldMesh(e).edges) {
+    for (let k = 0; k + 5 < poly.length; k += 3) {
+      out.push({ handle, layer, color, linetype, lineweight, type: 'LINE', start: P(poly[k]!, poly[k + 1]!, poly[k + 2]!), end: P(poly[k + 3]!, poly[k + 4]!, poly[k + 5]!) } as CadEntity);
+    }
+  }
+  return out;
+};
+
+/** Circles, arcs, ellipses and bulged polylines as straight-segment polylines (for a skewing transform). */
+const flattenCurves = (e: CadEntity): CadEntity => {
+  if (!(e.type === 'CIRCLE' || e.type === 'ARC' || e.type === 'ELLIPSE' || (e.type === 'LWPOLYLINE' && !isWidePolyline(e) && !e.image && e.vertices.some((v) => v.bulge)))) return e;
+  const pts: { x: number; y: number }[] = [];
+  const push = (q: { x: number; y: number }) => { const l = pts[pts.length - 1]; if (!l || Math.hypot(l.x - q.x, l.y - q.y) > 1e-12) pts.push(q); };
+  for (const p of toPrims(e)) {
+    if (p.kind === 'line') { push({ x: p.p.x + p.d.x * p.t0, y: p.p.y + p.d.y * p.t0 }); push({ x: p.p.x + p.d.x * p.t1, y: p.p.y + p.d.y * p.t1 }); continue; }
+    const sweep = p.full ? Math.PI * 2 : ((p.end - p.start) % (Math.PI * 2) + Math.PI * 2) % (Math.PI * 2) || Math.PI * 2;
+    const n = Math.max(8, Math.ceil((sweep / (Math.PI * 2)) * 96));
+    for (let i = 0; i <= n; i++) { const t = p.start + (sweep * i) / n; push({ x: p.c.x + p.r * Math.cos(t), y: p.c.y + p.r * Math.sin(t) }); }
+  }
+  const closed = e.type === 'CIRCLE' || (e.type === 'LWPOLYLINE' && e.closed) || (e.type === 'ELLIPSE' && Math.abs(Math.abs(e.endParam - e.startParam) - Math.PI * 2) < 1e-9);
+  const { handle, layer, color, linetype, lineweight } = e;
+  return { ...e, handle, layer, color, linetype, lineweight, type: 'LWPOLYLINE', vertices: pts.map((q) => ({ x: q.x, y: q.y, bulge: 0 })), closed } as unknown as CadEntity;
 };
 
 export const plotList = (snap: DocumentSnapshot, opts: PlotOptions = {}): PlotList => {

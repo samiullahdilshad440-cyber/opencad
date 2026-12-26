@@ -455,13 +455,14 @@ export const placeLines = (
 const MTEXT: CommandDefinition = {
   name: 'MTEXT',
   *run(ctx) {
-    let height = num(ctx, 'TEXTSIZE', 2.5), rotation = 0, just: Just = 'TL';
+    let height = num(ctx, 'TEXTSIZE', 2.5), rotation = 0, just: Just = 'TL', spacing = 1;
     ctx.print(`Current text style:  "Standard"  Text height:  ${fmtLen(ctx, height)}`);
     const a = yield { type: 'point', message: 'Specify first corner' };
     if (!isPoint(a)) return;
     let width = 0;
+    let columns: { count: number; gutter: number; height?: number } | null = null;
     for (;;) {
-      const b = yield { type: 'point', message: 'Specify opposite corner', keywords: ['Height', 'Justify', 'Rotation', 'Style', 'Width'], base: a.point };
+      const b = yield { type: 'point', message: 'Specify opposite corner', keywords: ['Height', 'Justify', 'Line spacing', 'Rotation', 'Style', 'Width', 'Columns'], base: a.point };
       if (b.kind === 'keyword') {
         if (b.value === 'Height') {
           const h = yield { type: 'distance', message: 'Specify height', base: a.point, defaultValue: height };
@@ -474,6 +475,19 @@ const MTEXT: CommandDefinition = {
           if (r.kind === 'number') rotation = r.value;
         } else if (b.value === 'Style') {
           ctx.print('Only the "Standard" text style is available.');
+        } else if (b.value === 'Columns') {
+          const k = yield { type: 'keyword', message: 'Enter column type', keywords: ['Static', 'No columns'], defaultValue: 'Static' };
+          if (k.kind === 'keyword' && k.value === 'No columns') { columns = null; continue; }
+          if (k.kind !== 'keyword' && k.kind !== 'none') continue;
+          const n: PromptResult = yield { type: 'integer', message: 'Specify number of columns', defaultValue: columns?.count ?? 2 };
+          const count: number = n.kind === 'number' ? Math.max(1, Math.min(100, Math.round(n.value))) : columns?.count ?? 2;
+          const g: PromptResult = yield { type: 'distance', message: 'Specify gutter width', base: a.point, defaultValue: columns?.gutter ?? height * 5 };
+          const gutter: number = g.kind === 'number' && g.value >= 0 ? g.value : columns?.gutter ?? height * 5;
+          const c: PromptResult = yield { type: 'distance', message: 'Specify column height (Enter = from the opposite corner)', base: a.point, allowNone: true };
+          columns = { count, gutter, ...(c.kind === 'number' && c.value > 0 && { height: c.value }) };
+        } else if (b.value === 'Line spacing') {
+          const sp = yield { type: 'distance', message: 'Enter line spacing factor', defaultValue: spacing };
+          if (sp.kind === 'number' && sp.value > 0) spacing = Math.min(10, sp.value);
         } else if (b.value === 'Width') {
           const w = yield { type: 'distance', message: 'Specify width', base: a.point };
           if (w.kind === 'number') { width = w.value; break; }
@@ -482,8 +496,11 @@ const MTEXT: CommandDefinition = {
       }
       if (!isPoint(b)) return;
       // Frame width along the text direction; the frame's top-left is the insertion corner.
+      // With columns, the corner gives one column's width and height.
       const d = sub(b.point, a.point);
       width = Math.abs(dot(d, dirv(rotation)));
+      if (columns && columns.height === undefined) columns.height = Math.abs(dot(d, dirv(rotation + Math.PI / 2))) || height * 10;
+      if (columns) width = Math.max(0, width);
       break;
     }
     const t = yield { type: 'string', message: 'Enter text (\\P = new paragraph)', allowNone: true, multiline: true };
@@ -493,7 +510,10 @@ const MTEXT: CommandDefinition = {
     // One MTEXT object: the frame's top-left corner, wrapped to the frame width (an annotative style sizes it for paper).
     const ann = annotativeText(ctx.doc, height);
     const f = ann.height / height;
-    ctx.doc.addEntity({ type: 'TEXT', position: a.point, height: ann.height, rotation, value, style: 'Standard', mtext: { width: width * (ann.anno ? f : 1), ...(just !== 'TL' && { just }) }, ...(ann.anno && { anno: ann.anno }) });
+    ctx.doc.addEntity({ type: 'TEXT', position: a.point, height: ann.height, rotation, value, style: 'Standard', mtext: {
+      width: width * (ann.anno ? f : 1), ...(just !== 'TL' && { just }), ...(spacing !== 1 && { spacing }),
+      ...(columns && columns.count > 1 && { columns: { count: columns.count, gutter: columns.gutter * (ann.anno ? f : 1), height: (columns.height ?? height * 10) * (ann.anno ? f : 1) } }),
+    }, ...(ann.anno && { anno: ann.anno }) });
   },
 };
 

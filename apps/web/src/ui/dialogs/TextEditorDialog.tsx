@@ -51,6 +51,9 @@ export const TextEditorDialog = () => {
   const [width, setWidth] = useState('');
   const [just, setJust] = useState('TL');
   const [spacing, setSpacing] = useState('1');
+  const [cols, setCols] = useState('1');
+  const [gutter, setGutter] = useState('');
+  const [colH, setColH] = useState('');
   const area = useRef<HTMLTextAreaElement>(null);
   /** Wrap the selection in format codes (or insert at the caret). */
   const wrap = (before: string, after: string, fallback = '') => {
@@ -65,7 +68,10 @@ export const TextEditorDialog = () => {
   /** Stack the selection ("1/2", "+0.1^-0.1", "3#4") as a fraction, or insert 1/2. */
   const stack = () => wrap('\\S', ';', '1/2');
   useEffect(() => {
-    if (e) { setText(e.value); setHeight(String(e.height)); setWidth(String(e.mtext.width)); setJust(e.mtext.just ?? 'TL'); setSpacing(String(e.mtext.spacing ?? 1)); }
+    if (e) { setText(e.value); setHeight(String(e.height)); setWidth(String(e.mtext.width)); setJust(e.mtext.just ?? 'TL'); setSpacing(String(e.mtext.spacing ?? 1));
+      const c = e.mtext.columns;
+      setCols(String(c?.count ?? 1)); setGutter(String(c?.gutter ?? e.height * 5)); setColH(String(c?.height ?? e.height * 10));
+    }
     else if (prompting) setText('');
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [editHandle, prompting]);
@@ -74,12 +80,14 @@ export const TextEditorDialog = () => {
   const ok = () => {
     if (!e) { engine.submitText(text.trim() ? text.replace(/\s+$/, '') : ''); return; }
     const h = Number(height), w = Number(width), sp = Number(spacing);
+    const n = Math.round(Number(cols)), g = Number(gutter), ch = Number(colH);
+    const columns = n > 1 && n <= 100 && g >= 0 && ch > 0 ? { count: n, gutter: g, height: ch } : undefined;
     if (text.trim()) {
       doc.undo.begin('TEXTEDIT');
       try {
         doc.modifyEntity(e.handle, (x) => (x.type === 'TEXT' && x.mtext ? {
           ...x, value: text.replace(/\s+$/, ''), height: h > 0 ? h : x.height,
-          mtext: { width: w >= 0 ? w : x.mtext.width, ...(just !== 'TL' && { just }), ...(sp > 0 && sp !== 1 && { spacing: sp }) },
+          mtext: { width: w >= 0 ? w : x.mtext.width, ...(just !== 'TL' && { just }), ...(sp > 0 && sp !== 1 && { spacing: sp }), ...(columns && { columns }) },
         } : x));
       } finally { doc.undo.end(); }
     }
@@ -111,6 +119,11 @@ export const TextEditorDialog = () => {
               <select className={input} value={just} onChange={(x) => setJust(x.target.value)} aria-label="Justification">{JUSTS.map((j) => <option key={j}>{j}</option>)}</select>
             </label>
             <label className="flex items-center gap-1">Line spacing<input className={`${input} w-14`} value={spacing} onChange={(x) => setSpacing(x.target.value)} aria-label="Line spacing factor" /></label>
+            <label className="flex items-center gap-1" title="Static columns: 1 = no columns. Width is each column's width.">Columns<input className={`${input} w-12`} value={cols} onChange={(x) => setCols(x.target.value)} aria-label="Number of columns" /></label>
+            {Number(cols) > 1 && <>
+              <label className="flex items-center gap-1">Gutter<input className={`${input} w-16`} value={gutter} onChange={(x) => setGutter(x.target.value)} aria-label="Column gutter" /></label>
+              <label className="flex items-center gap-1">Column height<input className={`${input} w-16`} value={colH} onChange={(x) => setColH(x.target.value)} aria-label="Column height" /></label>
+            </>}
           </div>
         )}
         <div className="flex flex-wrap gap-1 px-4 pt-3 items-center" role="toolbar" aria-label="Formatting">

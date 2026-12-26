@@ -230,7 +230,7 @@ const UNITS: CommandDefinition = {
 const SETTABLE: Record<string, 'number' | 'int' | 'bool' | 'length' | 'angle' | 'layer'> = {
   CLAYER: 'layer', DIMASSOC: 'int', ATTREQ: 'int', ATTMODE: 'int', ATTDIA: 'int', DIMDLI: 'length', PICKSTYLE: 'int', TRIMMODE: 'int', COPYMODE: 'int', PLINEWID: 'length',
   CHAMFERA: 'length', CHAMFERB: 'length', FILLMODE: 'bool', LIMCHECK: 'bool', PICKFIRST: 'bool', DIMCEN: 'length',
-  ELEVATION: 'length', TEXTSIZE: 'length', DELOBJ: 'int', LTSCALE: 'number', ISOLINES: 'int',
+  ELEVATION: 'length', TEXTSIZE: 'length', DELOBJ: 'int', LTSCALE: 'number', ISOLINES: 'int', SURFTAB1: 'int', SURFTAB2: 'int',
   DIMSCALE: 'number', DIMTXT: 'length', DIMASZ: 'length', DIMTSZ: 'length', DIMEXO: 'length', DIMEXE: 'length', DIMGAP: 'length',
   FILLETRAD: 'length', OFFSETDIST: 'length', LUPREC: 'int', LUNITS: 'int', INSUNITS: 'int', SNAPUNIT: 'length',
   ORTHOMODE: 'bool', SNAPMODE: 'bool', GRIDMODE: 'bool', POLARMODE: 'bool', MIRRTEXT: 'bool', OSMODE: 'int', POLARANG: 'angle',

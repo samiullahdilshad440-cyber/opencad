@@ -7,7 +7,7 @@ import {
 import { add, angleOf, len, polar, scale, type Vec2 } from '../math/vec';
 import { mat4FromAffine2, mat4Multiply } from '../math/mat4';
 import { solidMesh, transformMesh, type SolidMesh } from '../solids/mesh';
-import type { AttDef, CadEntity, EllipseEntity, HatchEntity, InsertEntity, PolylineEntity, SolidEntity, TextEntity } from './types';
+import type { AttDef, CadEntity, EllipseEntity, HatchEntity, InsertEntity, MTextFrame, PolylineEntity, SolidEntity, TextEntity } from './types';
 import { loopPoints, pointInHatch } from './hatch';
 import { hasFormatting, onTextMeasure, parseMText, runWidth, textAdvance, type MTextRun } from './mtextfmt';
 
@@ -149,18 +149,30 @@ export const mtextLines = (e: TextEntity): CadEntity[] => {
   return out;
 };
 
+/** Which column a line starting `down` below the top goes in, and its offset in that column (static columns). */
+const columnFlow = (cols: MTextFrame['columns'], width: number) => {
+  let col = 0, top = 0;
+  return (down: number, lineH: number): { dx: number; dy: number } => {
+    if (cols && cols.count > 1 && col < cols.count - 1 && down - top + lineH > cols.height + 1e-9 && down > top) { col++; top = down; }
+    return { dx: col * (width + (cols?.gutter ?? 0)), dy: top };
+  };
+};
+
 const plainLines = (e: TextEntity): TextEntity[] => {
-  const { width, just = 'TL', spacing = 1 } = e.mtext!;
+  const { width, spacing = 1, columns } = e.mtext!;
+  const just = columns && columns.count > 1 ? `T${(e.mtext!.just ?? 'TL')[1]}` : e.mtext!.just ?? 'TL';
   const h = e.height, lh = h * 1.6667 * spacing;
   const lines = e.value.split(/\r?\n/).flatMap((p) => wrapParagraph(p, h, width));
   const total = (lines.length - 1) * lh + h;
   const vy = just[0] === 'T' ? -h : just[0] === 'M' ? total / 2 - h : total - h;
   const c = Math.cos(e.rotation), s = Math.sin(e.rotation);
   const { mtext: _m, ...base } = e;
+  const flow = columnFlow(columns, width);
   return lines.map((t, i) => {
     const w = textAdvance(t, h);
-    const x = just[1] === 'L' ? 0 : just[1] === 'C' ? width / 2 - w / 2 : width - w;
-    const y = vy - i * lh;
+    const f = flow(i * lh, h);
+    const x = f.dx + (just[1] === 'L' ? 0 : just[1] === 'C' ? width / 2 - w / 2 : width - w);
+    const y = vy - i * lh + f.dy;
     return { ...base, value: t, position: { x: e.position.x + c * x - s * y, y: e.position.y + s * x + c * y } };
   }).filter((l) => l.value.trim());
 };
@@ -168,7 +180,8 @@ const plainLines = (e: TextEntity): TextEntity[] => {
 interface Token { run: MTextRun; text: string; w: number; space: boolean }
 
 const richLines = (e: TextEntity): CadEntity[] => {
-  const { width, just = 'TL', spacing = 1 } = e.mtext!;
+  const { width, spacing = 1, columns } = e.mtext!;
+  const just = columns && columns.count > 1 ? `T${(e.mtext!.just ?? 'TL')[1]}` : e.mtext!.just ?? 'TL';
   const h = e.height;
   // Words (and stacked fractions) with their style, wrapped to the frame width.
   const lines: Token[][] = [];
@@ -207,10 +220,14 @@ const richLines = (e: TextEntity): CadEntity[] => {
   });
   const line = (run: MTextRun, x0: number, y0: number, x1: number, y1: number) =>
     out.push({ ...common, ...(run.color && { color: run.color }), type: 'LINE', start: at(x0, y0), end: at(x1, y1) });
+  const flow = columnFlow(columns, width), y0 = y;
+  let yy = y;
   lines.forEach((l, li) => {
-    if (li) y -= pitch(l);
+    if (li) yy -= pitch(l);
+    const f = flow(y0 - yy, lineH(l));
+    y = yy + f.dy;
     const lw = l.reduce((a, t, i) => a + t.w + (i < l.length - 1 && t.space ? runWidth({ ...t.run, text: ' ' }, h) : 0), 0);
-    let x = just[1] === 'L' ? 0 : just[1] === 'C' ? width / 2 - lw / 2 : width - lw;
+    let x = f.dx + (just[1] === 'L' ? 0 : just[1] === 'C' ? width / 2 - lw / 2 : width - lw);
     // Merge neighbouring words of one style into one TEXT.
     for (let i = 0; i < l.length;) {
       const t = l[i]!;

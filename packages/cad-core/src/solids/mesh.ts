@@ -1,5 +1,6 @@
 import { mat4ApplyDir, mat4ApplyPoint, mat4Det3, type Mat4 } from '../math/mat4';
 import type { Vec3 } from '../math/vec';
+import { cageMesh } from './subd';
 
 /**
  * Starter 3D solid primitives (BOX, WEDGE, CYLINDER, CONE, SPHERE, PYRAMID, TORUS).
@@ -22,7 +23,9 @@ export type SolidShape =
   /** EXTRUDE of a closed planar profile (local XY, any simple polygon, either winding). */
   | { kind: 'PRISM'; profile: { x: number; y: number }[]; height: number }
   /** Free-form closed triangle mesh (REVOLVE, LOFT, SWEEP, PRESSPULL with holes, UNION/SUBTRACT/INTERSECT results). */
-  | { kind: 'MESH'; positions: number[]; normals: number[]; indices: number[]; edges: number[][] };
+  | { kind: 'MESH'; positions: number[]; normals: number[]; indices: number[]; edges: number[][] }
+  /** Mesh object (MESH, REVSURF…): control cage, smoothed by Catmull–Clark `level` times (0–4). */
+  | { kind: 'SUBD'; verts: number[]; faces: number[][]; level: number };
 
 export interface SolidMesh {
   /** xyz triples. */
@@ -237,6 +240,7 @@ export const solidMesh = (shape: SolidShape, opts: MeshOptions = {}): SolidMesh 
   const b = new Builder();
   switch (shape.kind) {
     case 'MESH': return { positions: shape.positions, normals: shape.normals, indices: shape.indices, edges: shape.edges };
+    case 'SUBD': return cageMesh(shape, shape.level);
     case 'PRISM': prism(b, shape.profile, shape.height); break;
     case 'BOX': {
       const { length: l, width: w, height: h } = shape;
@@ -362,5 +366,6 @@ export const shapeVolume = (s: SolidShape): number => {
     case 'TORUS': return 2 * Math.PI ** 2 * s.radius * s.tubeRadius ** 2;
     case 'PRISM': return Math.abs(polygonArea(s.profile) * s.height);
     case 'MESH': return Math.abs(meshVolume({ positions: s.positions, normals: s.normals, indices: s.indices, edges: [] }));
+    case 'SUBD': return Math.abs(meshVolume(cageMesh(s, s.level)));
   }
 };

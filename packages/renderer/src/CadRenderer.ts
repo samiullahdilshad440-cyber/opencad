@@ -1,5 +1,5 @@
 import {
-  annoScale, annoVisible, entityBBox, setTextMeasure, imageData, sameScale, imageFrameMode, isImage, leafEntities, mat4FromAffine2, patternUnit, solidMesh, worldToUcs, ucsToWorld,
+  annoScale, annoVisible, entityBBox, setTextMeasure, imageData, sameScale, imageFrameMode, isClosedCage, isImage, leafEntities, mat4FromAffine2, patternUnit, solidMesh, worldToUcs, ucsToWorld,
   type Affine2, type BBox, type CadDocument, type CadEntity, type DocOp, type Handle, type SolidEntity, type SolidShape,
   type Ucs, type Vec2, type Vec3, type VisualStyleName,
 } from '@opencad/cad-core';
@@ -686,9 +686,19 @@ export class CadRenderer {
       const e = doc.entities.get(h);
       if (!e || e.type !== '3DSOLID' || !this.isVisible(e) || (e.space ?? 'model') !== 'model') continue;
       const c = effectiveColor(e, doc.layers);
-      const mesh = this.addMesh(this.faceGeometry(e.shape), this.faceMaterial(mode, colorRgb(c), isAci7(c)), ORDER.faces);
+      // Open mesh surfaces (REVSURF of an open profile) are seen from both sides.
+      const open = e.shape.kind === 'SUBD' && !isClosedCage(e.shape);
+      let mat = this.faceMaterial(mode, colorRgb(c), isAci7(c));
+      if (open) {
+        const k = `${mode}|${colorRgb(c).join(',')}|${isAci7(c)}|double`;
+        let dm = this.faceMats.get(k);
+        if (!dm) { dm = mat.clone(); dm.side = THREE.DoubleSide; this.faceMats.set(k, dm); }
+        mat = dm;
+      }
+      const mesh = this.addMesh(this.faceGeometry(e.shape), mat, ORDER.faces);
       mesh.userData.solid = e;
-      if (silhouettes && e.shape.kind !== 'BOX' && e.shape.kind !== 'WEDGE' && e.shape.kind !== 'PYRAMID' && e.shape.kind !== 'PRISM') {
+      const faceted = e.shape.kind === 'BOX' || e.shape.kind === 'WEDGE' || e.shape.kind === 'PYRAMID' || e.shape.kind === 'PRISM' || (e.shape.kind === 'SUBD' && e.shape.level === 0);
+      if (silhouettes && !faceted && !open) {
         const hull = new THREE.Mesh(mesh.geometry, this.silhouetteMaterial(colorRgb(c), isAci7(c)));
         hull.matrixAutoUpdate = false;
         hull.frustumCulled = false;

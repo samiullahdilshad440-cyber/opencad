@@ -59,6 +59,10 @@ export const SolidShapeSchema = z.discriminatedUnion('kind', [
     positions: z.array(finite).max(6_000_000), normals: z.array(finite).max(6_000_000),
     indices: z.array(z.number().int().nonnegative()).max(6_000_000), edges: z.array(z.array(finite).max(1_000_000)).max(200_000),
   }),
+  z.object({
+    kind: z.literal('SUBD'), verts: z.array(finite).max(3_000_000),
+    faces: z.array(z.array(z.number().int().nonnegative()).min(3).max(64)).max(1_000_000), level: z.number().int().min(0).max(4),
+  }),
   z.object({ kind: z.literal('PRISM'), profile: z.array(z.object({ x: finite, y: finite })).min(3).max(100_000), height: dim }),
 ]);
 
@@ -73,7 +77,8 @@ export const EntitySchema: z.ZodType<CadEntity> = z.discriminatedUnion('type', [
     ...base, type: z.literal('LWPOLYLINE'),
     vertices: z.array(z.object({ x: finite, y: finite, bulge: finite, startWidth: finite.min(0).optional(), endWidth: finite.min(0).optional() })).min(2).max(100_000),
     closed: z.boolean(), constantWidth: z.number().finite().min(0),
-    vport: z.object({ center: Vec2Schema, scale: z.number().finite().positive(), locked: z.boolean().optional(), off: z.boolean().optional(), frozen: z.array(z.string().max(255)).max(10_000).optional() }).optional(),
+    vport: z.object({ center: Vec2Schema, scale: z.number().finite().positive(), locked: z.boolean().optional(), off: z.boolean().optional(), frozen: z.array(z.string().max(255)).max(10_000).optional(),
+      view: z.object({ q: z.object({ x: z.number().finite(), y: z.number().finite(), z: z.number().finite(), w: z.number().finite() }), z: z.number().finite().optional() }).optional() }).optional(),
     image: z.object({ id: z.string().max(64), origin: Vec2Schema, u: Vec2Schema, v: Vec2Schema, fade: z.number().finite().min(0).max(100).optional() }).optional(),
   }),
   z.object({
@@ -90,6 +95,7 @@ export const EntitySchema: z.ZodType<CadEntity> = z.discriminatedUnion('type', [
     mtext: z.object({
       width: z.number().finite().nonnegative(), just: z.enum(['TL', 'TC', 'TR', 'ML', 'MC', 'MR', 'BL', 'BC', 'BR']).optional(),
       spacing: z.number().finite().positive().max(10).optional(),
+      columns: z.object({ count: z.number().int().min(1).max(100), gutter: z.number().finite().nonnegative(), height: z.number().finite().positive() }).optional(),
     }).optional(),
     bold: z.boolean().optional(), italic: z.boolean().optional(), font: z.string().max(255).optional(),
   }),

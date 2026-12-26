@@ -98,6 +98,12 @@ export interface VportMeta {
   off?: boolean;
   /** Layers frozen in this viewport only (VPLAYER / Layer Properties "VP Freeze"). */
   frozen?: string[];
+  /**
+   * 3D view direction (absent = plan). `q` is the camera rotation quaternion;
+   * `z` the elevation of the model point shown at the viewport's centre
+   * (center.x, center.y, z).
+   */
+  view?: { q: { x: number; y: number; z: number; w: number }; z?: number };
 }
 /** Ellipse: majorAxis is a vector from center; ratio = minor/major; params in radians. */
 export interface EllipseEntity extends EntityBase {
@@ -125,6 +131,11 @@ export interface MTextFrame {
   just?: string;
   /** Line spacing factor (1 = 1.6667 × height). */
   spacing?: number;
+  /**
+   * Static columns: the text flows down a column of `height`, then into the
+   * next one `width + gutter` to the right. The last column takes the rest.
+   */
+  columns?: { count: number; gutter: number; height: number };
 }
 export interface AttDef {
   /** Upper-case name the value is stored under. */

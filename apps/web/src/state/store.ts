@@ -37,6 +37,7 @@ export interface UiState {
   showLayers: boolean;
   showProperties: boolean;
   showToolPalettes: boolean;
+  showShortcuts: boolean;
   historyExpanded: boolean;
   appMenuOpen: boolean;
   /** Current viewport's visual style (VSCURRENT) and view facts reported by the ViewController. */
@@ -67,6 +68,7 @@ export const host: CommandHost = {
     else if (name === 'plot') openPlotDialog();
     else if (name === 'properties') useUi.getState().set('showProperties', true);
     else if (name === 'toolpalettes') useUi.getState().set('showToolPalettes', true);
+    else if (name === 'shortcuts') useUi.getState().set('showShortcuts', true);
     else useUi.getState().set('settingsPanel', name);
   },
   editAttributes(h) { useUi.getState().set('attribEdit', h); },
@@ -88,6 +90,8 @@ export const setPlotDialogOpener = (fn: () => void) => { openPlotDialog = fn; };
 
 const PROPERTIES_COMMAND = { name: 'PROPERTIES', noUndo: true, *run() { host.openPanel?.('properties'); } };
 const TOOLPALETTES_COMMAND = { name: 'TOOLPALETTES', noUndo: true, *run() { host.openPanel?.('toolpalettes'); } };
+/** CUI: the customisable parts of the interface are keyboard shortcuts, tool palettes, aliases and action macros. */
+const CUI_COMMAND = { name: 'CUI', noUndo: true, *run() { host.openPanel?.('shortcuts'); } };
 const TOOLPALETTESCLOSE_COMMAND = { name: 'TOOLPALETTESCLOSE', noUndo: true, *run() { useUi.getState().set('showToolPalettes', false); } };
 /** Viewport chrome toggles (View tab → Viewport Tools). */
 const toggleCommand = (name: string, key: 'showViewCube' | 'showNavBar', label: string) => ({
@@ -123,7 +127,7 @@ const createEngine = (doc: CadDocument) => {
       if (!opts.dash) { host.openPanel?.('layers'); return; }
       yield* builtinLayer.run(ctx, opts);
     },
-  }, PROPERTIES_COMMAND, TOOLPALETTES_COMMAND, TOOLPALETTESCLOSE_COMMAND, toggleCommand('NAVVCUBE', 'showViewCube', 'ViewCube'), toggleCommand('NAVBAR', 'showNavBar', 'Navigation bar'));
+  }, PROPERTIES_COMMAND, TOOLPALETTES_COMMAND, TOOLPALETTESCLOSE_COMMAND, CUI_COMMAND, toggleCommand('NAVVCUBE', 'showViewCube', 'ViewCube'), toggleCommand('NAVBAR', 'showNavBar', 'Navigation bar'));
   if (uiCommands.length) engine.register(...uiCommands);
   return engine;
 };
@@ -188,6 +192,7 @@ export const useUi = create<UiState>((set, get) => ({
   showLayers: false,
   showProperties: true,
   showToolPalettes: false,
+  showShortcuts: false,
   historyExpanded: false,
   appMenuOpen: false,
   visualStyle: '2dwireframe',

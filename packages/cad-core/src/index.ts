@@ -63,3 +63,5 @@ export { hasFormatting, mtextPlain, parseMText, setTextMeasure, textAdvance, typ
 export { annoRep, annoScale, annoVisible, ANNO_SCALES, parseAnnoScale, sameScale, scaleName, supportsScale } from './entities/annoscale';
 export { imageData, imageDefs, imageFrameMode, imagePoint, imageUv, imageRotation, isImage, rotateImageTo, setPendingImage, type ImageData, type ImageEntity } from './commands/images';
 export { constraintList, evalExpr, parameterValues, solveConstraints, userParams, type Constraint, type ConRef, type UserParam } from './commands/constraints';
+export { isMesh, shapeCage } from './commands/meshes';
+export { cageMesh, isClosedCage, refine as refineCage, subdivide, type SubdCage } from './solids/subd';

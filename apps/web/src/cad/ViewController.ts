@@ -90,7 +90,7 @@ export class ViewController {
   private paperAutoFit = new Set<string>();
   /** Last viewport state the active MSPACE view was built from or written to. */
   private vpSync = '';
-  private vpPending: { handle: Handle; center: Vec2; scale: number } | null = null;
+  private vpPending: { handle: Handle; center: Vec2; scale: number; view?: { q: { x: number; y: number; z: number; w: number }; z?: number } } | null = null;
   private vpTimer = 0;
   /** Overlay ink: white on the dark model background, near-black on paper. */
   private ink = '#ffffff';
@@ -280,6 +280,7 @@ export class ViewController {
   }
 
   zoomExtents(): void {
+    this.syncMode();
     this.pushView();
     this.anim = null;
     this.view.restore(this.extentsSnapshot());
@@ -288,6 +289,7 @@ export class ViewController {
 
   /** ZOOM Window / Object: fit a world rectangle (plan view). */
   zoomWindow(a: Vec2, b: Vec2): void {
+    this.syncMode();
     if (Math.abs(a.x - b.x) < 1e-12 && Math.abs(a.y - b.y) < 1e-12) return;
     this.pushView();
     this.anim = null;
@@ -300,6 +302,7 @@ export class ViewController {
 
   /** ZOOM Center: new view centre with a height (world units) or a magnification factor. */
   zoomCenter(c: Vec2, height?: number, factor?: number): void {
+    this.syncMode();
     this.pushView();
     this.anim = null;
     this.view.target = v3(c.x, c.y);
@@ -309,6 +312,7 @@ export class ViewController {
   }
 
   zoomPrevious(): void {
+    this.syncMode();
     const v = this.viewHistory.pop();
     if (v) this.animateTo(v);
   }
@@ -321,6 +325,7 @@ export class ViewController {
 
   /** Preset views (ViewCube faces, -VIEW, ribbon) — animated, then zoomed to extents like AutoCAD. */
   setStandardView(name: StandardView): void {
+    this.syncMode();
     const tmp = new View3();
     tmp.restore(this.view.snapshot());
     tmp.q = standardViewQuat(name);
@@ -329,6 +334,7 @@ export class ViewController {
 
   /** ViewCube click on a face/edge/corner: look from that direction. */
   lookFrom(dir: Vec3): void {
+    this.syncMode();
     const tmp = new View3();
     tmp.restore(this.view.snapshot());
     tmp.q = Math.abs(dir.x) < 1e-9 && Math.abs(dir.y) < 1e-9
@@ -341,6 +347,7 @@ export class ViewController {
   home(): void { this.setStandardView('swiso'); }
 
   planView(): void {
+    this.syncMode();
     const tmp = new View3();
     tmp.restore(this.view.snapshot());
     tmp.setPlan(this.ucs().angle);
@@ -348,12 +355,23 @@ export class ViewController {
   }
 
   setPerspective(on: boolean): void {
+    this.syncMode();
     if (this.view.perspective === on) return;
     this.view.perspective = on;
     this.viewChanged();
   }
 
   private goTo(dest: View3): void {
+    // Inside a layout viewport, turn about the model point at the viewport's centre, not the canvas centre.
+    const vp = activeViewport(this.doc);
+    if (vp && !vp.vport.locked) {
+      const pv = this.paperView(currentTab(this.doc)), b = vportBox(vp), sc = pv.scale / this.view.scale;
+      const T = this.viewportPivot(this.view, pv, b, sc);
+      const pcx = (b.minX + b.maxX) / 2, pcy = (b.minY + b.maxY) / 2;
+      const dx = (pv.target.x - pcx) / sc, dy = (pv.target.y - pcy) / sc, r = dest.right, u = dest.up;
+      dest.target = v3(T.x + r.x * dx + u.x * dy, T.y + r.y * dx + u.y * dy, T.z + r.z * dx + u.z * dy);
+      dest.perspective = false;
+    }
     this.pushView();
     this.animateTo(this.extentsSnapshot(dest));
   }
@@ -406,6 +424,7 @@ export class ViewController {
   startPanMode(): void { this.orbitMode = null; this.panMode = true; this.engine.print('Press ESC or ENTER to exit, or right-click to display shortcut menu.'); this.requestFrame(); }
 
   startOrbitMode(free: boolean): void {
+    this.syncMode();
     this.panMode = false;
     this.orbitMode = free ? 'free' : 'orbit';
     this.engine.print(`${free ? '3DFORBIT' : '3DORBIT'}: drag to orbit. Press ESC or ENTER to exit.`);
@@ -820,7 +839,8 @@ export class ViewController {
 
   private static vpKey(vp: ViewportEntity): string {
     const b = vportBox(vp);
-    return `${b.minX},${b.minY},${b.maxX},${b.maxY},${vp.vport.center.x},${vp.vport.center.y},${vp.vport.scale}`;
+    const q = vp.vport.view?.q;
+    return `${b.minX},${b.minY},${b.maxX},${b.maxY},${vp.vport.center.x},${vp.vport.center.y},${vp.vport.scale}${q ? `,${q.x},${q.y},${q.z},${q.w},${vp.vport.view!.z ?? 0}` : ''}`;
   }
 
   /** The model view behind the sheet that a viewport shows (canvas-sized, plan). */
@@ -830,7 +850,11 @@ export class ViewController {
     const v = new View3();
     v.width = this.view.width; v.height = this.view.height;
     v.scale = pv.scale / s;
-    v.target = v3(vp.vport.center.x + (pv.target.x - pcx) / s, vp.vport.center.y + (pv.target.y - pcy) / s);
+    if (vp.vport.view) v.q = { ...vp.vport.view.q };
+    // The model point at the viewport's centre, moved to the canvas centre along the view's own axes.
+    const T = v3(vp.vport.center.x, vp.vport.center.y, vp.vport.view?.z ?? 0);
+    const dx = (pv.target.x - pcx) / s, dy = (pv.target.y - pcy) / s, r = v.right, u = v.up;
+    v.target = v3(T.x + r.x * dx + u.x * dy, T.y + r.y * dx + u.y * dy, T.z + r.z * dx + u.z * dy);
     return v;
   }
 
@@ -873,12 +897,21 @@ export class ViewController {
   private fitIntoViewport(v: View3, vp: ViewportEntity, lo: Vec3, hi: Vec3, margin: number): void {
     const pv = this.paperView(currentTab(this.doc));
     const r = this.rectOnScreen(pv, vportBox(vp));
-    const w = Math.max(hi.x - lo.x, 1e-9), h = Math.max(hi.y - lo.y, 1e-9);
-    v.q = { x: 0, y: 0, z: 0, w: 1 }; v.perspective = false;
+    // Keep the viewport's view direction: fit the box as seen along it.
+    v.perspective = false;
+    const R = v.right, U = v.up;
+    let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+    for (const X of [lo.x, hi.x]) for (const Y of [lo.y, hi.y]) for (const Z of [lo.z, hi.z]) {
+      const px = X * R.x + Y * R.y + Z * R.z, py = X * U.x + Y * U.y + Z * U.z;
+      x0 = Math.min(x0, px); x1 = Math.max(x1, px); y0 = Math.min(y0, py); y1 = Math.max(y1, py);
+    }
+    const w = Math.max(x1 - x0, 1e-9), h = Math.max(y1 - y0, 1e-9);
     v.scale = Math.max(w / (r.w * margin), h / (r.h * margin), 1e-12);
-    const cx = (lo.x + hi.x) / 2, cy = (lo.y + hi.y) / 2;
     const sx = r.x + r.w / 2, sy = r.y + r.h / 2;
-    v.target = v3(cx - (sx - v.width / 2) * v.scale, cy + (sy - v.height / 2) * v.scale);
+    // Camera-plane offsets of the canvas centre from the box centre, back to world along the view axes.
+    const cu = (x0 + x1) / 2 - (sx - v.width / 2) * v.scale, cw = (y0 + y1) / 2 + (sy - v.height / 2) * v.scale;
+    const B = v.back, c = v3((lo.x + hi.x) / 2, (lo.y + hi.y) / 2, (lo.z + hi.z) / 2), cb = c.x * B.x + c.y * B.y + c.z * B.z;
+    v.target = v3(R.x * cu + U.x * cw + B.x * cb, R.y * cu + U.y * cw + B.y * cb, R.z * cu + U.z * cw + B.z * cb);
   }
 
   /**
@@ -926,11 +959,21 @@ export class ViewController {
       return;
     }
     const scale = pv.scale / this.view.scale;
-    const center = { x: this.view.target.x + (pcx - pv.target.x) / scale, y: this.view.target.y + (pcy - pv.target.y) / scale };
-    this.vpPending = { handle: vp.handle, center, scale };
-    this.vpSync = `${b.minX},${b.minY},${b.maxX},${b.maxY},${center.x},${center.y},${scale}`;
+    const T = this.viewportPivot(this.view, pv, b, scale);
+    const center = { x: T.x, y: T.y };
+    const q = this.view.q, plan = Math.abs(q.x) < 1e-9 && Math.abs(q.y) < 1e-9 && Math.abs(q.z) < 1e-9;
+    const view = plan && Math.abs(T.z) < 1e-12 ? undefined : { q: { ...q }, ...(T.z && { z: T.z }) };
+    this.vpPending = { handle: vp.handle, center, scale, view };
+    this.vpSync = `${b.minX},${b.minY},${b.maxX},${b.maxY},${center.x},${center.y},${scale}${view ? `,${q.x},${q.y},${q.z},${q.w},${view.z ?? 0}` : ''}`;
     clearTimeout(this.vpTimer);
     this.vpTimer = window.setTimeout(() => this.flushViewport(), 350);
+  }
+
+  /** Model point shown at a viewport's centre for a model view `v` (its target is the canvas centre). */
+  private viewportPivot(v: View3, pv: View3, b: BBox, scale: number): Vec3 {
+    const pcx = (b.minX + b.maxX) / 2, pcy = (b.minY + b.maxY) / 2;
+    const dx = (pv.target.x - pcx) / scale, dy = (pv.target.y - pcy) / scale, r = v.right, u = v.up;
+    return v3(v.target.x - r.x * dx - u.x * dy, v.target.y - r.y * dx - u.y * dy, v.target.z - r.z * dx - u.z * dy);
   }
 
   /** Write a pending MSPACE zoom/pan to the viewport object. */
@@ -942,7 +985,11 @@ export class ViewController {
     const e = this.doc.get(p.handle);
     if (!isViewport(e)) return;
     try {
-      this.doc.modifyEntity(p.handle, (x) => (isViewport(x) ? { ...x, vport: { ...x.vport, center: p.center, scale: p.scale } } : x));
+      this.doc.modifyEntity(p.handle, (x) => {
+        if (!isViewport(x)) return x;
+        const { view: _old, ...rest } = x.vport;
+        return { ...x, vport: { ...rest, center: p.center, scale: p.scale, ...(p.view && { view: p.view }) } };
+      });
     } catch { /* locked layer: the view just isn't saved */ }
   }
 

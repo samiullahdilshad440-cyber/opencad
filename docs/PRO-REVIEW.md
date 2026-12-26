@@ -23,12 +23,36 @@ I reviewed OpenCAD as a working draftsperson would use it every day: drawing, ed
 ## Still missing (ranked by how much a professional would miss it)
 
 1. **DWG files.** Only DXF goes in and out, and this won't change inside the browser. DWG is a closed binary format that changes with each release. There is no free reader or writer with a licence that fits this project and runs in a browser. The realistic route is a server-side converter, for example the ODA File Converter, which has its own licence terms. Until then, save as DXF from the other program.
-2. **Surfaces, meshes and rendering.** 3D covers solids and booleans only. There are no NURBS or procedural surfaces, no MESH objects with smoothing, and no materials, lights or RENDER.
-3. **3D views in layout viewports.** Viewports show the plan (top) view of the model. They can't hold an isometric or orbited view.
-4. **PDF underlays.** IMAGEATTACH covers raster pictures, but PDFATTACH doesn't exist. A workaround is to export the PDF page as a PNG or JPEG and attach that.
+2. **Surfaces and rendering.** There are no NURBS or procedural surfaces (SURFACE, NETWORK, PLANESURF), and no materials, lights or RENDER. Mesh editing is whole-object only: you can't pick and move single mesh faces, edges or vertices, and there is no crease or split.
+3. **PDF underlays.** IMAGEATTACH covers raster pictures, but PDFATTACH doesn't exist. A workaround is to export the PDF page as a PNG or JPEG and attach that.
+4. **Viewport display.** A layout viewport can hold any 3D view, but it always draws in the current visual style; there is no per-viewport shading (the "Shade plot" setting). Plots of 3D viewports show 2D geometry in projection and solids as their edges, without hidden-line removal.
 5. **Parametric gaps.** There is no smooth (G2) constraint, no constraint icons on the drawing that you can click, and no dynamic blocks. The solver applies constraints in repeated passes until they all hold. It does not solve one system of equations, so a few over-constrained or circular set-ups settle on a compromise instead of reporting a conflict.
-6. **Text gaps.** MTEXT has no columns, numbered lists or fields.
-7. **Interface customisation.** There is no CUI editor for ribbon tabs, menus or keyboard shortcuts. Tool palettes, action macros, aliases and SCRIPT cover the everyday cases.
+6. **Text gaps.** MTEXT has static columns but no dynamic (auto-height) columns, numbered lists or fields. DXF export writes MTEXT as plain lines of text.
+7. **Interface customisation.** Keyboard shortcuts, tool palettes, aliases, action macros and SCRIPT can be customised. The ribbon tabs and menus can't be edited.
+
+## 3D views in layout viewports (added after the review)
+
+- Double-click into a viewport (or MSPACE) and use the ViewCube, -VIEW (SWiso, Front…), PLAN or 3DORBIT: the viewport keeps that view direction. The ViewCube is shown while you work inside a viewport.
+- The view turns about the model point at the viewport's centre, and ZOOM Extents fits the model as seen in that direction.
+- Plots and PDFs of a layout show each viewport in its own view direction. Circles and arcs become the correct ellipses in an isometric viewport.
+
+## MTEXT columns (added after the review)
+
+- MTEXT Columns (Static) sets the number of columns, the gutter and the column height. The first corner and opposite corner give one column's width and height.
+- In the text editor, Columns, Gutter and Column height can be changed later. Text flows down the first column and then into the next; the last column takes whatever is left.
+
+## Mesh modelling (added after the review)
+
+- MESH draws Box, Cone, Cylinder, Pyramid, Sphere, Wedge or Torus mesh objects with the same prompts as the solid primitives.
+- MESHSMOOTH turns 3D solids into meshes. MESHSMOOTHMORE and MESHSMOOTHLESS change the smoothness level (0–4); smoothing uses Catmull–Clark subdivision, so a box mesh rounds into a pillow shape.
+- MESHREFINE makes the smoothed faces the new editable faces. CONVTOSOLID turns a closed mesh back into a 3D solid, which then works with UNION, SUBTRACT and INTERSECT.
+- REVSURF revolves a line, arc, circle or polyline about an axis line into a mesh, with SURFTAB1 divisions around and SURFTAB2 along arcs. Open surfaces are shaded on both sides.
+- The 3D Modeling workspace has a Mesh ribbon tab. Properties shows the face count and the smoothness level.
+
+## Keyboard shortcuts (added after the review)
+
+- CUI (Manage tab → Keyboard Shortcuts) assigns any key combination with Ctrl, Alt or Shift, or F1–F12, to a command, alias or action macro. Press "Press keys", press the combination, type the command and click Assign.
+- Your shortcuts take precedence over the built-in ones, and the dialog warns when one replaces a built-in shortcut. They are kept in this browser.
 
 ## Annotative scaling (added after the review)
 

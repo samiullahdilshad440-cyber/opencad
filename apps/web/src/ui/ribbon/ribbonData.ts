@@ -104,7 +104,7 @@ const DRAFTING: RibbonTab[] = [
   ] },
   { name: 'Manage', panels: [
     { title: 'Action Recorder', tools: [T('ACTRECORD', 'Record', 'star', 'large'), T('ACTSTOP', 'Stop', 'close', 'small'), T('ACTPLAY', 'Play', 'walk', 'small'), T('ACTMANAGER', 'Manage Macros', 'settings', 'small')] },
-    { title: 'Customization', tools: [T('TOOLPALETTES', 'Tool Palettes', 'table', 'large', 'TP'), T('ALIASEDIT', 'Edit Aliases', 'text', 'small'), T('OPTIONS', 'Options', 'settings', 'small')] },
+    { title: 'Customization', tools: [T('TOOLPALETTES', 'Tool Palettes', 'table', 'large', 'TP'), T('CUI', 'Keyboard Shortcuts', 'settings', 'small'), T('ALIASEDIT', 'Edit Aliases', 'text', 'small'), T('OPTIONS', 'Options', 'settings', 'small')] },
     { title: 'Cleanup', tools: [T('PURGE', 'Purge', 'cleanup', 'large'), T('AUDIT', 'Audit', 'check', 'small'), T('OVERKILL', 'Delete Duplicates', 'cleanup', 'small')] },
     { title: 'Drawing', tools: [T('UNITS', 'Units', 'settings', 'small'), T('LIMITS', 'Limits', 'rectangle', 'small'), T('STATUS', 'Status', 'check', 'small')] },
   ] },
@@ -144,6 +144,15 @@ const MODELING_3D: RibbonTab[] = [
     { title: 'Primitive', tools: [T('BOX', 'Box', 'box', 'large'), T('CYLINDER', 'Cylinder', 'cylinder', 'large'), T('SPHERE', 'Sphere', 'sphere', 'small'), T('CONE', 'Cone', 'cone', 'small'), T('TORUS', 'Torus', 'torus', 'small')] },
     { title: 'Solid', tools: [T('EXTRUDE', 'Extrude', 'extrude', 'large'), T('PRESSPULL', 'Presspull', 'presspull', 'large'), T('SWEEP', 'Sweep', 'sweep', 'small'), T('REVOLVE', 'Revolve', 'revolve', 'small'), T('LOFT', 'Loft', 'loft', 'small')] },
     { title: 'Boolean', tools: [T('UNION', 'Union', 'union', 'large'), T('SUBTRACT', 'Subtract', 'subtract', 'small'), T('INTERSECT', 'Intersect', 'intersect', 'small')] },
+  ] },
+  { name: 'Mesh', panels: [
+    { title: 'Primitives', tools: [
+      T('MESH', 'Mesh Box', 'box', 'large'), T('MESHSMOOTH', 'Smooth Object', 'sphere', 'large'), T('REVSURF', 'Revolved Surface', 'revolve', 'small'),
+    ] },
+    { title: 'Mesh', tools: [
+      T('MESHSMOOTHMORE', 'Smooth More', 'sphere', 'large'), T('MESHSMOOTHLESS', 'Smooth Less', 'box', 'small'), T('MESHREFINE', 'Refine Mesh', 'array', 'small'),
+    ] },
+    { title: 'Convert Mesh', tools: [T('CONVTOSOLID', 'Convert to Solid', 'union', 'large')] },
   ] },
   { name: 'Visualize', panels: [{ title: 'Visual Styles', tools: [T('VSCURRENT', 'Visual Styles', 'visualstyle', 'large')] }, VIEW_NAV] },
   ...DRAFTING.filter((t) => ['Annotate', 'View', 'Manage', 'Output'].includes(t.name)),

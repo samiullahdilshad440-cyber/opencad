@@ -123,30 +123,68 @@ export const vportOutline = (e: PolylineEntity): Vec2[] | null => {
 /** Is the layer frozen in this viewport (VPLAYER)? */
 export const vpFrozen = (vp: ViewportEntity, layer: string): boolean => !!vp.vport.frozen?.some((l) => l.toUpperCase() === layer.toUpperCase());
 
-/** Paper point → model point through a viewport. */
-export const paperToModel = (vp: ViewportEntity, p: Vec2): Vec2 => {
-  const b = vportBox(vp), cx = (b.minX + b.maxX) / 2, cy = (b.minY + b.maxY) / 2;
-  return { x: vp.vport.center.x + (p.x - cx) / vp.vport.scale, y: vp.vport.center.y + (p.y - cy) / vp.vport.scale };
+/** Camera right and up axes of a viewport's view (plan: X and Y). */
+export const vportAxes = (vp: ViewportEntity): { right: [number, number, number]; up: [number, number, number] } => {
+  const q = vp.vport.view?.q;
+  if (!q) return { right: [1, 0, 0], up: [0, 1, 0] };
+  const rot = (vx: number, vy: number, vz: number): [number, number, number] => {
+    // v' = v + 2w(q×v) + 2 q×(q×v)
+    const tx = 2 * (q.y * vz - q.z * vy), ty = 2 * (q.z * vx - q.x * vz), tz = 2 * (q.x * vy - q.y * vx);
+    return [vx + q.w * tx + (q.y * tz - q.z * ty), vy + q.w * ty + (q.z * tx - q.x * tz), vz + q.w * tz + (q.x * ty - q.y * tx)];
+  };
+  return { right: rot(1, 0, 0), up: rot(0, 1, 0) };
+};
+
+/** Does the viewport look straight down (plan view, possibly twisted)? */
+export const vportIsPlan = (vp: ViewportEntity): boolean => {
+  const { right: r, up: u } = vportAxes(vp);
+  return Math.abs(r[0] * u[1] - r[1] * u[0]) > 1 - 1e-9;
+};
+
+/**
+ * Affine (a b c d e f, as in math/affine) taking model coordinates on the
+ * XY plane onto the sheet through a viewport. A 3D (orthographic) view still
+ * maps the XY plane affinely, so 2D geometry plots in any view direction.
+ */
+export const viewportAffine = (vp: ViewportEntity) => {
+  const b = vportBox(vp), s = vp.vport.scale;
+  const cx = (b.minX + b.maxX) / 2, cy = (b.minY + b.maxY) / 2;
+  const { right: r, up: u } = vportAxes(vp);
+  const T = { x: vp.vport.center.x, y: vp.vport.center.y, z: vp.vport.view?.z ?? 0 };
+  // paper = c + s·(dot(P − T, right), dot(P − T, up)) with P = (x, y, 0)
+  const tr = T.x * r[0] + T.y * r[1] + T.z * r[2], tu = T.x * u[0] + T.y * u[1] + T.z * u[2];
+  return { a: s * r[0], b: s * u[0], c: s * r[1], d: s * u[1], e: cx - s * tr, f: cy - s * tu };
 };
 
 /** Model point → paper point through a viewport. */
 export const modelToPaper = (vp: ViewportEntity, p: Vec2): Vec2 => {
-  const b = vportBox(vp), cx = (b.minX + b.maxX) / 2, cy = (b.minY + b.maxY) / 2;
-  return { x: cx + (p.x - vp.vport.center.x) * vp.vport.scale, y: cy + (p.y - vp.vport.center.y) * vp.vport.scale };
+  const m = viewportAffine(vp);
+  return { x: m.a * p.x + m.c * p.y + m.e, y: m.b * p.x + m.d * p.y + m.f };
 };
 
-/** Affine (a b c d e f, as in math/affine) taking model coordinates onto the sheet through a viewport. */
-export const viewportAffine = (vp: ViewportEntity) => {
-  const b = vportBox(vp), s = vp.vport.scale;
-  const cx = (b.minX + b.maxX) / 2, cy = (b.minY + b.maxY) / 2;
-  return { a: s, b: 0, c: 0, d: s, e: cx - vp.vport.center.x * s, f: cy - vp.vport.center.y * s };
+/**
+ * Paper point → model point on the XY plane through a viewport. In an
+ * edge-on view (Front, Left…) the plane can't be hit, so the point on the
+ * plane through the viewport's centre facing the camera is used instead.
+ */
+export const paperToModel = (vp: ViewportEntity, p: Vec2): Vec2 => {
+  const m = viewportAffine(vp);
+  const det = m.a * m.d - m.b * m.c, s = vp.vport.scale;
+  if (Math.abs(det) > 1e-9 * s * s) {
+    const x = p.x - m.e, y = p.y - m.f;
+    return { x: (m.d * x - m.c * y) / det, y: (-m.b * x + m.a * y) / det };
+  }
+  const b = vportBox(vp), { right: r, up: u } = vportAxes(vp);
+  const dx = (p.x - (b.minX + b.maxX) / 2) / s, dy = (p.y - (b.minY + b.maxY) / 2) / s;
+  return { x: vp.vport.center.x + r[0] * dx + u[0] * dy, y: vp.vport.center.y + r[1] * dx + u[1] * dy };
 };
 
-/** Model area a viewport shows. */
+/** Model area a viewport shows (on the XY plane; everything for a non-plan view). */
 export const viewportModelWindow = (vp: ViewportEntity): BBox => {
+  if (!vportIsPlan(vp)) return { minX: -Infinity, minY: -Infinity, maxX: Infinity, maxY: Infinity };
   const b = vportBox(vp);
-  const lo = paperToModel(vp, { x: b.minX, y: b.minY }), hi = paperToModel(vp, { x: b.maxX, y: b.maxY });
-  return { minX: lo.x, minY: lo.y, maxX: hi.x, maxY: hi.y };
+  const pts = [[b.minX, b.minY], [b.maxX, b.minY], [b.maxX, b.maxY], [b.minX, b.maxY]].map(([x, y]) => paperToModel(vp, { x: x!, y: y! }));
+  return { minX: Math.min(...pts.map((q) => q.x)), minY: Math.min(...pts.map((q) => q.y)), maxX: Math.max(...pts.map((q) => q.x)), maxY: Math.max(...pts.map((q) => q.y)) };
 };
 
 // ─── Scales ──────────────────────────────────────────────────────────────────

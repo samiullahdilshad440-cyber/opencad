@@ -2,6 +2,7 @@ import { confirmDiscard, openDrawing, saveDrawing } from '../../state/actions';
 import { runCommand, useUi, type Toggles } from '../../state/store';
 import { view } from '../../cad/viewRef';
 import { commandLineBus } from './CommandLine';
+import { comboOf, userShortcuts } from './shortcuts';
 
 /** Standard function-key toggles. */
 const FKEYS: Record<string, keyof Toggles> = {
@@ -18,6 +19,14 @@ const isTextField = (t: EventTarget | null) =>
 export const installKeyboard = () => {
   const onKey = (e: KeyboardEvent) => {
     const s = useUi.getState();
+    // Your own shortcuts (CUI) come first, except while typing in a dialog field.
+    const combo = comboOf(e);
+    const mine = combo ? userShortcuts()[combo] : undefined;
+    if (mine && !(isTextField(e.target) && (e.target as HTMLElement).getAttribute('aria-label') !== 'Command line')) {
+      e.preventDefault();
+      runCommand(mine);
+      return;
+    }
     if (FKEYS[e.key]) { e.preventDefault(); s.toggle(FKEYS[e.key]!); return; }
     if (e.key === 'F2') { e.preventDefault(); s.set('historyExpanded', !s.historyExpanded); return; }
 

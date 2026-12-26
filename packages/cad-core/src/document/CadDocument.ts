@@ -61,6 +61,8 @@ export const defaultSysVars = (): SysVars => ({
   DIMGAP: 0.625,
   LTSCALE: 1,
   ISOLINES: 4,
+  SURFTAB1: 6,
+  SURFTAB2: 6,
   UCSORG: { x: 0, y: 0 },
   UCSANG: 0, // radians; UCS X axis angle in the WCS
 });

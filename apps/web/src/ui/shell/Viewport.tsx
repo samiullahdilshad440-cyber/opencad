@@ -1,5 +1,6 @@
 import { memo, useEffect, useRef } from 'react';
 import { view } from '../../cad/viewRef';
+import { activeViewport } from '@opencad/cad-core';
 import { useUi } from '../../state/store';
 import { CommandLine } from './CommandLine';
 import { NavigationBar, ViewCube, ViewportControls } from './ViewNav';
@@ -8,7 +9,9 @@ const ModelChrome = () => {
   const layout = useUi((s) => s.layout);
   const cube = useUi((s) => s.showViewCube);
   const nav = useUi((s) => s.showNavBar);
-  if (layout !== 'Model') return null;
+  // Inside a layout viewport (MSPACE) the ViewCube turns that viewport's view.
+  const inViewport = useUi((s) => s.layout !== 'Model' && !!activeViewport(s.doc) && s.docVersion >= 0);
+  if (layout !== 'Model' && !inViewport) return null;
   return <><ViewportControls />{cube && <ViewCube />}{nav && <NavigationBar />}</>;
 };
 

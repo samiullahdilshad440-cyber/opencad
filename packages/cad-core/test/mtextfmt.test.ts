@@ -34,3 +34,18 @@ describe('MTEXT format codes', () => {
     expect(texts[4]!.position.y).toBeGreaterThan(texts[5]!.position.y);
   });
 });
+
+describe('MTEXT columns', () => {
+  it('flows lines into static columns, plain and formatted', () => {
+    const { doc, type } = session();
+    type('MTEXT', '0,100', 'Columns', 'Static', '2', '10', '', '40,80', 'one\\Ptwo\\Pthree\\Pfour\\Pfive\\Psix');
+    const e = [...doc.entities.values()][0]!;
+    expect(e).toMatchObject({ mtext: { width: 40, columns: { count: 2, gutter: 10 } } });
+    expect((e as TextEntity).mtext!.columns!.height).toBeCloseTo(20);
+    const xs = (e2: typeof e) => mtextLines(e2 as never).filter((l) => l.type === 'TEXT').map((l) => [(l as { value: string }).value, Math.round((l as { position: { x: number } }).position.x)]);
+    // Line pitch 2.5·1.6667 ≈ 4.17: five lines (4 pitches + one height ≈ 19.2) fit in 20 units; the sixth goes to column 2 at x = 50.
+    expect(xs(e)).toEqual([['one', 0], ['two', 0], ['three', 0], ['four', 0], ['five', 0], ['six', 50]]);
+    const rich = { ...e, value: (e as TextEntity).value.replace('one', '{\\C1;one}') } as typeof e;
+    expect(xs(rich)).toEqual([['one', 0], ['two', 0], ['three', 0], ['four', 0], ['five', 0], ['six', 50]]);
+  });
+});
