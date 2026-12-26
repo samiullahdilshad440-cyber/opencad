@@ -11,6 +11,7 @@ import { fmtLen, linearDimension, textWidth } from './annotate';
 import { asDimension } from './dimgroup';
 import { isPoint, selectObjects } from './builtins';
 import { formatNumber } from './coords';
+import { updateFields } from './fields';
 import type { CommandContext, CommandDefinition, PromptRequest, PromptResult } from './types';
 
 /**
@@ -510,10 +511,11 @@ const MTEXT: CommandDefinition = {
     // One MTEXT object: the frame's top-left corner, wrapped to the frame width (an annotative style sizes it for paper).
     const ann = annotativeText(ctx.doc, height);
     const f = ann.height / height;
-    ctx.doc.addEntity({ type: 'TEXT', position: a.point, height: ann.height, rotation, value, style: 'Standard', mtext: {
+    const made = ctx.doc.addEntity({ type: 'TEXT', position: a.point, height: ann.height, rotation, value, style: 'Standard', mtext: {
       width: width * (ann.anno ? f : 1), ...(just !== 'TL' && { just }), ...(spacing !== 1 && { spacing }),
       ...(columns && columns.count > 1 && { columns: { count: columns.count, gutter: columns.gutter * (ann.anno ? f : 1), height: (columns.height ?? height * 10) * (ann.anno ? f : 1) } }),
     }, ...(ann.anno && { anno: ann.anno }) });
+    if (value.includes('%<')) updateFields(ctx.doc, [made.handle], { fileName: ctx.host.fileName?.() });
   },
 };
 

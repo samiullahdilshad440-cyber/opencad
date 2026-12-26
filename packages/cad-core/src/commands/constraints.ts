@@ -711,6 +711,17 @@ const DIMCONSTRAINT: CommandDefinition = {
   },
 };
 
+export const describeConstraint = (doc: CadDocument, c: Constraint): string => describe(doc, c);
+
+/** Remove one constraint (the badge's ×), as an undoable change. */
+export const deleteConstraint = (doc: CadDocument, id: number): boolean => {
+  const list = constraintList(doc);
+  if (!list.some((c) => c.id === id)) return false;
+  doc.undo.begin('DELCONSTRAINT');
+  try { saveList(doc, list.filter((c) => c.id !== id)); } finally { doc.undo.end(); }
+  return true;
+};
+
 const describe = (doc: CadDocument, c: Constraint) => {
   const tag = (r: ConRef) => `${doc.entities.get(r.h)?.type ?? '?'} ${r.h}${r.part ? ` (${r.part})` : ''}`;
   if (c.name) return `${c.name} = ${c.expr ? `${c.expr} = ` : ''}${Math.round(c.value! * 1e6) / 1e6}  ${label(c.kind)} on ${tag(c.a)}${c.b ? ` + ${tag(c.b)}` : ''}`;

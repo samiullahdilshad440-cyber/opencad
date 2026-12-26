@@ -55,7 +55,7 @@ export interface LayoutFrame {
   sheet: Rect;
   shadow: Rect;
   /** `frozen`: layers frozen in this viewport only (VPLAYER); `outline`: a non-rectangular viewport's edge in screen pixels. */
-  viewports: { clip: Rect; view: View3; frozen?: string[]; outline?: { x: number; y: number }[]; /** Annotation scale (model units per paper unit = 1 / viewport scale). */ annoScale?: number }[];
+  viewports: { clip: Rect; view: View3; frozen?: string[]; /** Visual style of this viewport (default 2D wireframe). */ style?: VisualStyleName; outline?: { x: number; y: number }[]; /** Annotation scale (model units per paper unit = 1 / viewport scale). */ annoScale?: number }[];
   /** Pass that shows selection, hover and move previews: the sheet, or a viewport index. */
   active: 'paper' | number;
 }
@@ -189,7 +189,6 @@ export class CadRenderer {
   private solids = new Map<Handle, THREE.Mesh>();
   private solidZ = new Map<Handle, [number, number]>();
   private dirtySolids = new Set<Handle>();
-  private faceMode: string | null = null;
   private cellSize = 1000;
   private rechunkSuppressedUntil = 0;
 
@@ -670,16 +669,15 @@ export class CadRenderer {
     return m;
   }
 
-  private syncSolids(mode: FaceMode, silhouettes: boolean): void {
+  private syncSolids(build: boolean): void {
     const doc = this.doc!;
-    const modeKey = `${mode}|${silhouettes}`;
-    if (modeKey !== this.faceMode) {
-      this.faceMode = modeKey;
+    if (build !== this.facesBuilt) {
+      this.facesBuilt = build;
       for (const m of this.solids.values()) this.scene.remove(m);
       this.solids.clear();
-      if (mode !== 'none') for (const e of doc.entities.values()) if (e.type === '3DSOLID') this.dirtySolids.add(e.handle);
+      if (build) for (const e of doc.entities.values()) if (e.type === '3DSOLID') this.dirtySolids.add(e.handle);
     }
-    if (mode === 'none') { this.dirtySolids.clear(); return; }
+    if (!build) { this.dirtySolids.clear(); return; }
     for (const h of this.dirtySolids) {
       const old = this.solids.get(h);
       if (old) { this.scene.remove(old); this.solids.delete(h); }
@@ -688,17 +686,11 @@ export class CadRenderer {
       const c = effectiveColor(e, doc.layers);
       // Open mesh surfaces (REVSURF of an open profile) are seen from both sides.
       const open = e.shape.kind === 'SUBD' && !isClosedCage(e.shape);
-      let mat = this.faceMaterial(mode, colorRgb(c), isAci7(c));
-      if (open) {
-        const k = `${mode}|${colorRgb(c).join(',')}|${isAci7(c)}|double`;
-        let dm = this.faceMats.get(k);
-        if (!dm) { dm = mat.clone(); dm.side = THREE.DoubleSide; this.faceMats.set(k, dm); }
-        mat = dm;
-      }
-      const mesh = this.addMesh(this.faceGeometry(e.shape), mat, ORDER.faces);
+      const mesh = this.addMesh(this.faceGeometry(e.shape), this.faceMaterial('phong', colorRgb(c), isAci7(c)), ORDER.faces);
       mesh.userData.solid = e;
+      mesh.userData.look = { rgb: colorRgb(c), aci7: isAci7(c), open };
       const faceted = e.shape.kind === 'BOX' || e.shape.kind === 'WEDGE' || e.shape.kind === 'PYRAMID' || e.shape.kind === 'PRISM' || (e.shape.kind === 'SUBD' && e.shape.level === 0);
-      if (silhouettes && !faceted && !open) {
+      if (!faceted && !open) {
         const hull = new THREE.Mesh(mesh.geometry, this.silhouetteMaterial(colorRgb(c), isAci7(c)));
         hull.matrixAutoUpdate = false;
         hull.frustumCulled = false;
@@ -708,6 +700,38 @@ export class CadRenderer {
       this.solids.set(h, mesh);
     }
     this.dirtySolids.clear();
+  }
+
+  private facesBuilt = false;
+
+  /** Give every solid the faces of one pass's visual style (or hide them). */
+  private applyFaceStyle(mode: FaceMode, silhouettes: boolean): void {
+    for (const mesh of this.solids.values()) {
+      if (mode === 'none') { mesh.visible = false; continue; }
+      const look = mesh.userData.look as { rgb: [number, number, number]; aci7: boolean; open: boolean };
+      let mat = this.faceMaterial(mode, look.rgb, look.aci7);
+      if (look.open) {
+        const k = `${mode}|${look.rgb.join(',')}|${look.aci7}|double`;
+        let dm = this.faceMats.get(k);
+        if (!dm) { dm = mat.clone(); dm.side = THREE.DoubleSide; this.faceMats.set(k, dm); }
+        mat = dm;
+      }
+      (mesh as THREE.Mesh).material = mat;
+      for (const ch of mesh.children) ch.visible = silhouettes;
+    }
+  }
+
+  /** Line, text and lighting settings of one pass's visual style. */
+  private applyPassStyle(st: (typeof STYLES)[VisualStyleName], p: FrameParams): void {
+    const s = this.shared;
+    s.uWidthScale!.value = p.lwDisplay && st.lineweights ? 1 : 0;
+    s.uHideSolidEdges!.value = st.solidEdges ? 0 : 1;
+    for (const m of [this.lineMat, this.gridMat, this.textMat, this.fillMat]) m.depthTest = st.depth;
+    const gooch = st.faces === 'gooch';
+    this.hemi.color.set(gooch ? 0xfff0d0 : 0xffffff);
+    this.hemi.groundColor.set(gooch ? 0x56688a : 0x555555);
+    this.hemi.intensity = gooch ? 1.6 : st.faces === 'pbr' ? 1.1 : 1.0;
+    this.sun.intensity = gooch ? 1.2 : 2.2;
   }
 
   // ─── Dynamic batches ──────────────────────────────────────────────────────
@@ -878,6 +902,8 @@ export class CadRenderer {
     // The view whose zoom drives model-chunk LOD: the main view, or the first viewport on a sheet.
     const lodView = L ? (typeof L.active === 'number' ? L.viewports[L.active]!.view : L.viewports[0]?.view ?? L.paperView) : p.view;
     const st = STYLES[L ? '2dwireframe' : p.style];
+    // Faces are built when any pass shades them; each pass then picks its own look.
+    const passStyles = L ? L.viewports.map((vp) => STYLES[vp.style ?? '2dwireframe']) : [st];
     const q = lodView.q;
     const key = `${lodView.target.x},${lodView.target.y},${lodView.target.z},${q.x},${q.y},${q.z},${q.w},${lodView.scale},${lodView.width},${lodView.height},${lodView.perspective}`;
     if (key !== this.viewKey) { this.viewKey = key; this.viewChangedAt = t0; this.lodCheckPending = true; }
@@ -895,7 +921,7 @@ export class CadRenderer {
     let pending = (!L || vpSpaces.includes('model')) ? this.buildDirty(lodView) : false;
     if (L) pending = this.buildDirty(L.paperView, L.space) || pending;
     for (const [k, v] of variantViews) pending = this.buildDirty(v, k) || pending;
-    this.syncSolids(st.faces, st.silhouettes);
+    this.syncSolids(passStyles.some((x) => x.faces !== 'none'));
     if (this.atlas.version !== this.atlasVersion) { this.atlasVersion = this.atlas.version; this.atlasTex.needsUpdate = true; }
 
     // Overlays are built for the pass that shows them.
@@ -906,23 +932,18 @@ export class CadRenderer {
     if (this.ghost.dirty) { this.ghost.dirty = false; this.refreshBatch(this.ghost, this.ghost.handles, lod, this.ghostMat, ORDER.ghost); }
 
     const s = this.shared;
-    s.uWidthScale!.value = p.lwDisplay && st.lineweights ? 1 : 0;
     s.uUseAlpha!.value = p.transparency ? 1 : 0;
     s.uLtScale!.value = (this.doc.sysvars.LTSCALE as number) || 1;
-    s.uHideSolidEdges!.value = st.solidEdges ? 0 : 1;
     s.uInvert7!.value = L ? 1 : 0;
-    for (const m of [this.lineMat, this.gridMat, this.textMat, this.fillMat]) m.depthTest = st.depth;
-
+    this.applyPassStyle(st, p);
     // Lights follow the camera (key light from the upper left, like a viewer's headlamp).
-    const r = p.view.right, u = p.view.up, b = p.view.back;
-    this.sun.position.set(b.x * 2 + u.x * 1.5 - r.x, b.y * 2 + u.y * 1.5 - r.y, b.z * 2 + u.z * 1.5 - r.z);
-    this.sun.target.position.set(0, 0, 0);
-    this.sun.updateMatrixWorld(); this.sun.target.updateMatrixWorld();
-    const gooch = st.faces === 'gooch';
-    this.hemi.color.set(gooch ? 0xfff0d0 : 0xffffff);
-    this.hemi.groundColor.set(gooch ? 0x56688a : 0x555555);
-    this.hemi.intensity = gooch ? 1.6 : st.faces === 'pbr' ? 1.1 : 1.0;
-    this.sun.intensity = gooch ? 1.2 : 2.2;
+    const aimSun = (v: View3) => {
+      const r = v.right, u = v.up, b = v.back;
+      this.sun.position.set(b.x * 2 + u.x * 1.5 - r.x, b.y * 2 + u.y * 1.5 - r.y, b.z * 2 + u.z * 1.5 - r.z);
+      this.sun.target.position.set(0, 0, 0);
+      this.sun.updateMatrixWorld(); this.sun.target.updateMatrixWorld();
+    };
+    aimSun(p.view);
 
     const gl = this.gl;
     const W = this.width, H = this.height;
@@ -935,6 +956,7 @@ export class CadRenderer {
       gl.setClearColor(0x000000, 0);
       gl.clear(true, true, false);
       this.preparePass(p.view, 'model', true, p.grid, p.ucs, st.depth);
+      this.applyFaceStyle(st.faces, st.silhouettes);
       gl.render(this.scene, this.setupCamera(p.view, W, H));
     } else {
       const scissor = (rect: Rect) => {
@@ -952,12 +974,17 @@ export class CadRenderer {
         if (!c) return;
         scissor(c);
         gl.clear(false, true, false);
-        this.preparePass(vp.view, vpSpaces[i]!, L.active === i, false, p.ucs, false);
+        const vst = passStyles[i]!;
+        this.applyPassStyle(vst, p);
+        aimSun(vp.view);
+        this.preparePass(vp.view, vpSpaces[i]!, L.active === i, false, p.ucs, vst.depth);
+        this.applyFaceStyle(vst.faces, vst.silhouettes);
         if (vp.outline && vp.outline.length >= 3) this.renderClipped(vp.outline, this.setupCamera(vp.view, W, H));
         else gl.render(this.scene, this.setupCamera(vp.view, W, H));
       });
       gl.setScissorTest(false);
       gl.clear(false, true, false);
+      this.applyPassStyle(st, p);
       this.preparePass(L.paperView, L.space, L.active === 'paper', false, p.ucs, false);
       gl.render(this.scene, this.setupCamera(L.paperView, W, H));
       gl.setClearColor(0x000000, 0);

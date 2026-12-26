@@ -11,6 +11,10 @@ import type { Color } from './types';
  *   \H2.5;  \H1.5x;  text height, absolute or relative
  *   \S1/2;  \S1^2;  \S1#2;   stacked fraction (horizontal bar / tolerance / diagonal)
  *   \P               new paragraph            \~  non-breaking space
+ *   \pxi-1,l1.5,t1.5;  paragraph indents in text heights: first line (i,
+ *                    relative to l), left (l), tab stops (t). Lists use
+ *                    "1.<tab>Item" or "•<tab>Item" with a hanging indent.
+ *   tab (or ^I)      jumps to the next tab stop (the left indent first)
  *   \\  \{  \}       a literal \ { }
  */
 
@@ -30,12 +34,20 @@ export interface MTextRun extends MTextStyle {
   stack?: { top: string; bottom: string; kind: '/' | '^' | '#' };
 }
 
+/** A paragraph's indents and tab stops, in multiples of the text height. */
+export interface ParaIndent { first: number; left: number; tabs: number[] }
+/** A paragraph: its runs, and its indents when set by \p. */
+export type MTextPara = MTextRun[] & { indent?: ParaIndent };
+
 /** True when a value contains format codes (plain text takes the fast path). */
 export const hasFormatting = (v: string): boolean => /[\\{}]/.test(v);
 
 /** Parse a value into paragraphs of styled runs. `height` resolves absolute \H heights. */
-export const parseMText = (value: string, height: number): MTextRun[][] => {
-  const paras: MTextRun[][] = [[]];
+export const parseMText = (value: string, height: number): MTextPara[] => {
+  const paras: MTextPara[] = [[]];
+  // Paragraph indents carry on to the following paragraphs until changed.
+  let indent: ParaIndent | undefined;
+  const newPara = () => { const p: MTextPara = []; if (indent) p.indent = indent; paras.push(p); };
   const stack: MTextStyle[] = [];
   let st: MTextStyle = { scale: 1 };
   let buf = '';
@@ -52,7 +64,8 @@ export const parseMText = (value: string, height: number): MTextRun[][] => {
   let i = 0;
   while (i < value.length) {
     const ch = value[i]!;
-    if (ch === '\n') { flush(); paras.push([]); i++; continue; }
+    if (ch === '\n') { flush(); newPara(); i++; continue; }
+    if (ch === '^' && value[i + 1] === 'I') { buf += '\t'; i += 2; continue; }
     if (ch === '{') { flush(); stack.push(st); st = { ...st }; i++; continue; }
     if (ch === '}') { flush(); st = stack.pop() ?? st; i++; continue; }
     if (ch !== '\\' || i + 1 >= value.length) { buf += ch; i++; continue; }
@@ -61,7 +74,23 @@ export const parseMText = (value: string, height: number): MTextRun[][] => {
     switch (code) {
       case '\\': case '{': case '}': buf += code; break;
       case '~': buf += ' '; break;
-      case 'P': case 'n': flush(); paras.push([]); break;
+      case 'P': case 'n': flush(); newPara(); break;
+      case 'p': {
+        const [a, next] = arg(i); i = next;
+        const ind: ParaIndent = { first: 0, left: 0, tabs: [] };
+        for (const part of a.replace(/^x/, '').split(',')) {
+          const n = Number(part.slice(1));
+          if (part[0] === 'i' && Number.isFinite(n)) ind.first = n;
+          else if (part[0] === 'l' && Number.isFinite(n)) ind.left = Math.max(0, n);
+          else if (part[0] === 't') ind.tabs = part.slice(1).split(/[ ,]/).map(Number).filter((v) => v > 0 && Number.isFinite(v));
+        }
+        // "\pi0,l0;" (or an empty \p) ends the list.
+        indent = ind.first || ind.left || ind.tabs.length ? ind : undefined;
+        flush();
+        const cur = paras.at(-1)!;
+        if (indent) cur.indent = indent; else delete cur.indent;
+        break;
+      }
       case 'L': set({ underline: true }); break;
       case 'l': set({ underline: false }); break;
       case 'O': set({ overline: true }); break;
@@ -106,7 +135,7 @@ export const parseMText = (value: string, height: number): MTextRun[][] => {
         break;
       }
       // Tracking, width, oblique, alignment, … : accepted and ignored.
-      case 'T': case 'W': case 'Q': case 'A': case 'p': { const [, next] = arg(i); i = next; break; }
+      case 'T': case 'W': case 'Q': case 'A': { const [, next] = arg(i); i = next; break; }
       default: buf += `\\${code}`;
     }
   }

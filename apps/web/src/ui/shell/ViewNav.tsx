@@ -1,3 +1,4 @@
+import { activeViewport } from '@opencad/cad-core';
 import { memo, useEffect, useRef, useState, type ReactNode } from 'react';
 import type { Vec3, VisualStyleName } from '@opencad/cad-core';
 import { VISUAL_STYLE_LABELS } from '@opencad/cad-core';
@@ -137,7 +138,11 @@ const VIEW_MENU: [string, keyof typeof VIEW_LABELS][] = [
 export const ViewportControls = memo(function ViewportControls() {
   const [open, setOpen] = useState<null | 'vp' | 'view' | 'style'>(null);
   const viewName = useUi((st) => st.viewName);
-  const style = useUi((st) => st.visualStyle);
+  // Inside a layout viewport the label shows that viewport's own style.
+  const style = useUi((st) => {
+    const vp = st.layout !== 'Model' ? activeViewport(st.doc) : null;
+    return vp ? vp.vport.style ?? '2dwireframe' : st.visualStyle;
+  });
   const persp = useUi((st) => st.perspective);
   const cube = useUi((st) => st.showViewCube);
   const nav = useUi((st) => st.showNavBar);

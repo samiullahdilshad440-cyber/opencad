@@ -1,6 +1,7 @@
 import type { Mat4 } from '../math/mat4';
 import type { Vec2 } from '../math/vec';
 import type { SolidShape } from '../solids/mesh';
+import type { VisualStyleName } from '../commands/types';
 
 /**
  * Entity data model. Plain serialisable objects (no classes) so that the same
@@ -104,6 +105,8 @@ export interface VportMeta {
    * (center.x, center.y, z).
    */
   view?: { q: { x: number; y: number; z: number; w: number }; z?: number };
+  /** Visual style the viewport shows and plots (absent = 2D wireframe). */
+  style?: VisualStyleName;
 }
 /** Ellipse: majorAxis is a vector from center; ratio = minor/major; params in radians. */
 export interface EllipseEntity extends EntityBase {
@@ -118,6 +121,8 @@ export interface TextEntity extends EntityBase {
    * holds paragraphs separated by "\n", wrapped to `width` (0 = no wrapping).
    */
   mtext?: MTextFrame;
+  /** Last values of the fields (%<…>%) in `value`, in order (see entities/fields). */
+  fields?: string[];
   /** Character style (set on the runs of formatted MTEXT; TEXT may carry it too). */
   bold?: boolean;
   italic?: boolean;

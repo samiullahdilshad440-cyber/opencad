@@ -84,6 +84,8 @@ export type ViewAction =
   | { type: 'plan' };
 
 export interface CommandHost {
+  /** The drawing's file name (for the Filename field). */
+  fileName?(): string;
   view?(action: ViewAction): void;
   /** Current view state, for prompt defaults (VSCURRENT, PERSPECTIVE). */
   viewState?(): { visualStyle: VisualStyleName; perspective: boolean };

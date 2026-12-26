@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { colorRgb, parseMText, type TextEntity } from '@opencad/cad-core';
+import { colorRgb, parseMText, updateFields, type TextEntity } from '@opencad/cad-core';
 import { useUi } from '../../state/store';
 
 /**
@@ -65,6 +65,26 @@ export const TextEditorDialog = () => {
     setText(next);
     requestAnimationFrame(() => { t.focus(); t.setSelectionRange(a + before.length, a + before.length + sel.length); });
   };
+  /**
+   * Make the paragraphs the selection touches a list: each starts with a
+   * bullet or its number and a tab, with a hanging indent so wrapped lines
+   * line up with the text. The paragraph after the list goes back to no indent.
+   */
+  const list = (kind: 'bullet' | 'number' | 'letter') => {
+    const t = area.current;
+    if (!t) return;
+    const a = text.lastIndexOf('\n', t.selectionStart - 1) + 1;
+    let b = text.indexOf('\n', Math.max(t.selectionEnd, t.selectionStart));
+    if (b < 0) b = text.length;
+    const LIST = /^(\\pxi-?[\d.]+,l[\d.]+,t[\d.]+;)?(•|\d+\.|[a-z]\.)\t/;
+    const paras = text.slice(a, b).split('\n').map((p) => p.replace(LIST, ''));
+    const mark = (i: number) => (kind === 'bullet' ? '•' : kind === 'number' ? `${i + 1}.` : `${String.fromCharCode(97 + (i % 26))}.`);
+    const body = paras.map((p, i) => `${i === 0 ? '\\pxi-1.5,l1.5,t1.5;' : ''}${mark(i)}\t${p}`).join('\n');
+    const rest = text.slice(b);
+    const after = rest.startsWith('\n') && !rest.startsWith('\n\\p') ? `\n\\pi0,l0,t0;${rest.slice(1)}` : rest;
+    setText(text.slice(0, a) + body + after);
+    requestAnimationFrame(() => { t.focus(); t.setSelectionRange(a, a + body.length); });
+  };
   /** Stack the selection ("1/2", "+0.1^-0.1", "3#4") as a fraction, or insert 1/2. */
   const stack = () => wrap('\\S', ';', '1/2');
   useEffect(() => {
@@ -89,6 +109,7 @@ export const TextEditorDialog = () => {
           ...x, value: text.replace(/\s+$/, ''), height: h > 0 ? h : x.height,
           mtext: { width: w >= 0 ? w : x.mtext.width, ...(just !== 'TL' && { just }), ...(sp > 0 && sp !== 1 && { spacing: sp }), ...(columns && { columns }) },
         } : x));
+        updateFields(doc, [e.handle], { fileName: useUi.getState().fileName });
       } finally { doc.undo.end(); }
     }
     useUi.getState().set('textEdit', null);
@@ -138,6 +159,15 @@ export const TextEditorDialog = () => {
             <option value="">Size…</option>{['0.5', '0.75', '1.5', '2'].map((v) => <option key={v} value={v}>× {v}</option>)}
           </select>
           <button type="button" className={tool} title="Stack the selection as a fraction (select e.g. 1/2)" aria-label="Stack" onClick={stack}>a/b</button>
+          <button type="button" className={tool} title="Bulleted list" aria-label="Bulleted list" onClick={() => list('bullet')}>•≡</button>
+          <button type="button" className={tool} title="Numbered list" aria-label="Numbered list" onClick={() => list('number')}>1≡</button>
+          <button type="button" className={tool} title="Lettered list" aria-label="Lettered list" onClick={() => list('letter')}>a≡</button>
+          <select className={`${input} w-24`} aria-label="Field" value="" title="Insert a field: text that fills itself in (UPDATEFIELD refreshes it)" onChange={(x) => { if (x.target.value) wrap(x.target.value, ''); }}>
+            <option value="">Field…</option>
+            <option value={'%<\\AcVar Date \\f "d/M/yyyy">%'}>Date</option>
+            <option value={'%<\\AcVar Filename>%'}>File name</option>
+            <option value={'%<\\AcVar CTab>%'}>Layout name</option>
+          </select>
           <select className={`${input} w-24`} aria-label="Symbol" value="" onChange={(x) => { if (x.target.value) wrap(x.target.value, ''); }}>
             <option value="">Symbol…</option><option value="%%d">° Degrees</option><option value="%%p">± Plus/minus</option><option value="%%c">Ø Diameter</option>
           </select>

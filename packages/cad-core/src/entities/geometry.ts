@@ -8,6 +8,7 @@ import { add, angleOf, len, polar, scale, type Vec2 } from '../math/vec';
 import { mat4FromAffine2, mat4Multiply } from '../math/mat4';
 import { solidMesh, transformMesh, type SolidMesh } from '../solids/mesh';
 import type { AttDef, CadEntity, EllipseEntity, HatchEntity, InsertEntity, MTextFrame, PolylineEntity, SolidEntity, TextEntity } from './types';
+import { fieldText } from './fields';
 import { loopPoints, pointInHatch } from './hatch';
 import { hasFormatting, onTextMeasure, parseMText, runWidth, textAdvance, type MTextRun } from './mtextfmt';
 
@@ -144,7 +145,10 @@ export const mtextLines = (e: TextEntity): CadEntity[] => {
   if (!e.mtext) return [e];
   let out = mtextCache.get(e);
   if (out) return out;
-  out = hasFormatting(e.value) ? richLines(e) : plainLines(e);
+  // Fields show their last value; tabs (lists) need the formatted layout.
+  let src = e;
+  if (e.fields || e.value.includes('%<')) { const { fields, ...rest } = e; src = { ...rest, value: fieldText(e.value, fields) }; }
+  out = hasFormatting(src.value) || /\t|\^I/.test(src.value) ? richLines(src) : plainLines(src);
   mtextCache.set(e, out);
   return out;
 };
@@ -177,7 +181,7 @@ const plainLines = (e: TextEntity): TextEntity[] => {
   }).filter((l) => l.value.trim());
 };
 
-interface Token { run: MTextRun; text: string; w: number; space: boolean }
+interface Token { run: MTextRun; text: string; w: number; space: boolean; tab?: boolean }
 
 const richLines = (e: TextEntity): CadEntity[] => {
   const { width, spacing = 1, columns } = e.mtext!;
@@ -185,25 +189,37 @@ const richLines = (e: TextEntity): CadEntity[] => {
   const h = e.height;
   // Words (and stacked fractions) with their style, wrapped to the frame width.
   const lines: Token[][] = [];
+  // Where each line starts (paragraph indents: the first line hangs out by `first`).
+  const starts: number[] = [];
   for (const para of parseMText(e.value, h)) {
     const tokens: Token[] = [];
     for (const run of para) {
       if (run.stack) { tokens.push({ run, text: '', w: runWidth(run, h), space: false }); continue; }
-      const parts = run.text.split(/( +)/);
+      const parts = run.text.split(/( +|\t)/);
       for (const p of parts) {
         if (!p) continue;
+        if (p === '\t') { tokens.push({ run, text: '', w: 0, space: false, tab: true }); continue; }
         if (/^ +$/.test(p)) { const last = tokens.at(-1); if (last) last.space = true; continue; }
         tokens.push({ run, text: p, w: runWidth({ ...run, text: p }, h), space: false });
       }
     }
+    const ind = para.indent;
+    const left = (ind?.left ?? 0) * h;
+    let start = Math.max(0, left + (ind?.first ?? 0) * h);
+    // Tab stops: the left indent (the text column of a list), the set stops, then every 4 heights.
+    const nextStop = (x: number) => {
+      for (const st of [left, ...(ind?.tabs ?? []).map((t) => t * h)]) if (st > x + 1e-9) return st;
+      return (Math.floor(x / (4 * h) + 1e-9) + 1) * 4 * h;
+    };
     let line: Token[] = [], lw = 0;
     for (const t of tokens) {
       const gap = line.length && line.at(-1)!.space ? runWidth({ ...line.at(-1)!.run, text: ' ' }, h) : 0;
-      if (width > 0 && line.length && lw + gap + t.w > width) { lines.push(line); line = []; lw = 0; }
+      if (t.tab) t.w = nextStop(start + lw + gap) - (start + lw + gap);
+      if (width > 0 && line.length && start + lw + gap + t.w > width) { lines.push(line); starts.push(start); line = []; lw = 0; start = left; if (t.tab) t.w = nextStop(start) - start; }
       lw += (line.length && line.at(-1)!.space ? gap : 0) + t.w;
       line.push(t);
     }
-    lines.push(line);
+    lines.push(line); starts.push(start);
   }
   const lineH = (l: Token[]) => h * Math.max(1, ...l.map((t) => t.run.scale));
   const pitch = (l: Token[]) => lineH(l) * 1.6667 * spacing;
@@ -227,11 +243,12 @@ const richLines = (e: TextEntity): CadEntity[] => {
     const f = flow(y0 - yy, lineH(l));
     y = yy + f.dy;
     const lw = l.reduce((a, t, i) => a + t.w + (i < l.length - 1 && t.space ? runWidth({ ...t.run, text: ' ' }, h) : 0), 0);
-    let x = f.dx + (just[1] === 'L' ? 0 : just[1] === 'C' ? width / 2 - lw / 2 : width - lw);
+    let x = f.dx + (just[1] === 'L' ? starts[li]! : just[1] === 'C' ? width / 2 - lw / 2 : width - lw);
     // Merge neighbouring words of one style into one TEXT.
     for (let i = 0; i < l.length;) {
       const t = l[i]!;
       const hs = h * t.run.scale;
+      if (t.tab) { x += t.w; i++; continue; }
       if (t.run.stack) {
         const { top, bottom, kind } = t.run.stack;
         const sh = hs * 0.45, sw = t.w;
@@ -249,7 +266,7 @@ const richLines = (e: TextEntity): CadEntity[] => {
         i++;
         continue;
       }
-      const same = (k: number) => k < l.length && !l[k]!.run.stack && l[k]!.run === t.run;
+      const same = (k: number) => k < l.length && !l[k]!.run.stack && !l[k]!.tab && l[k]!.run === t.run;
       const space = runWidth({ ...t.run, text: ' ' }, h);
       let j = i, value = '', w = 0;
       while (same(j)) {

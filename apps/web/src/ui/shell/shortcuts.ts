@@ -43,3 +43,30 @@ export const comboOf = (e: { key: string; code?: string; ctrlKey: boolean; metaK
   else if (k.length === 1) k = k.toUpperCase();
   return [...mods, k].join('+');
 };
+
+// ─── Custom ribbon tab ──────────────────────────────────────────────────────
+
+/** One ribbon tab of the user's own panels and command buttons (CUI → Ribbon). */
+export interface CustomRibbon { name: string; panels: { title: string; tools: { cmd: string; label: string }[] }[] }
+const RIBBON_KEY = 'opencad.ribbon';
+const EMPTY_RIBBON: CustomRibbon = { name: 'My Tools', panels: [] };
+let ribbonCache: CustomRibbon | null = null;
+const ribbonListeners = new Set<() => void>();
+
+export const loadRibbon = (): CustomRibbon => {
+  if (ribbonCache) return ribbonCache;
+  try {
+    const r = JSON.parse(localStorage.getItem(RIBBON_KEY) ?? 'null') as CustomRibbon | null;
+    ribbonCache = r && typeof r.name === 'string' && Array.isArray(r.panels)
+      ? { name: r.name.slice(0, 40) || 'My Tools', panels: r.panels.filter((p) => p && typeof p.title === 'string' && Array.isArray(p.tools)).map((p) => ({ title: p.title.slice(0, 40), tools: p.tools.filter((t) => t && typeof t.cmd === 'string').map((t) => ({ cmd: t.cmd.slice(0, 80), label: String(t.label ?? t.cmd).slice(0, 40) })) })) }
+      : EMPTY_RIBBON;
+  } catch { ribbonCache = EMPTY_RIBBON; }
+  return ribbonCache;
+};
+export const saveRibbon = (r: CustomRibbon): void => {
+  ribbonCache = r;
+  try { localStorage.setItem(RIBBON_KEY, JSON.stringify(r)); } catch { /* storage full or blocked: keep it for this session */ }
+  for (const l of ribbonListeners) l();
+};
+/** For useSyncExternalStore. */
+export const subscribeRibbon = (fn: () => void): (() => void) => { ribbonListeners.add(fn); return () => ribbonListeners.delete(fn); };

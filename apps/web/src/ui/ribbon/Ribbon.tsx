@@ -1,4 +1,4 @@
-import { memo, useMemo } from 'react';
+import { memo, useMemo, useSyncExternalStore } from 'react';
 import type { Layer } from '@opencad/cad-core';
 import { colorLabel, colorToCss, LINEWEIGHTS, lineweightLabel, STANDARD_COLORS } from '../../cad/colors';
 import { applyProp } from '../../state/actions';
@@ -6,6 +6,7 @@ import { runCommand, useUi } from '../../state/store';
 import { Icon } from '../icons';
 import { LINETYPES } from '@opencad/renderer';
 import { ribbonFor, type RibbonPanel, type RibbonTool } from './ribbonData';
+import { loadRibbon, subscribeRibbon } from '../shell/shortcuts';
 import { viewActions } from '../../cad/viewRef';
 
 const ToolButton = ({ t }: { t: RibbonTool }) => {
@@ -152,7 +153,8 @@ export const Ribbon = memo(function Ribbon() {
   const workspace = useUi((s) => s.workspace);
   const tab = useUi((s) => s.ribbonTab);
   const set = useUi((s) => s.set);
-  const tabs = useMemo(() => ribbonFor(workspace), [workspace]);
+  const custom = useSyncExternalStore(subscribeRibbon, loadRibbon);
+  const tabs = useMemo(() => ribbonFor(workspace, custom), [workspace, custom]);
   const active = tabs.find((t) => t.name === tab) ?? tabs[0]!;
   return (
     <div className="bg-chrome-700 border-b border-black/40 select-none">

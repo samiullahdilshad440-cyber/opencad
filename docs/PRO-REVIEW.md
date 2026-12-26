@@ -25,10 +25,27 @@ I reviewed OpenCAD as a working draftsperson would use it every day: drawing, ed
 1. **DWG files.** Only DXF goes in and out, and this won't change inside the browser. DWG is a closed binary format that changes with each release. There is no free reader or writer with a licence that fits this project and runs in a browser. The realistic route is a server-side converter, for example the ODA File Converter, which has its own licence terms. Until then, save as DXF from the other program.
 2. **Surfaces and rendering.** There are no NURBS or procedural surfaces (SURFACE, NETWORK, PLANESURF), and no materials, lights or RENDER. Mesh editing is whole-object only: you can't pick and move single mesh faces, edges or vertices, and there is no crease or split.
 3. **PDF underlays.** IMAGEATTACH covers raster pictures, but PDFATTACH doesn't exist. A workaround is to export the PDF page as a PNG or JPEG and attach that.
-4. **Viewport display.** A layout viewport can hold any 3D view, but it always draws in the current visual style; there is no per-viewport shading (the "Shade plot" setting). Plots of 3D viewports show 2D geometry in projection and solids as their edges, without hidden-line removal.
-5. **Parametric gaps.** There is no smooth (G2) constraint, no constraint icons on the drawing that you can click, and no dynamic blocks. The solver applies constraints in repeated passes until they all hold. It does not solve one system of equations, so a few over-constrained or circular set-ups settle on a compromise instead of reporting a conflict.
-6. **Text gaps.** MTEXT has static columns but no dynamic (auto-height) columns, numbered lists or fields. DXF export writes MTEXT as plain lines of text.
-7. **Interface customisation.** Keyboard shortcuts, tool palettes, aliases, action macros and SCRIPT can be customised. The ribbon tabs and menus can't be edited.
+4. **Shaded plots.** Each layout viewport can have its own visual style on screen, but plots and PDFs of 3D viewports show 2D geometry in projection and solids as their edges, without shading or hidden-line removal.
+5. **Parametric gaps.** There is no smooth (G2) constraint and no dynamic blocks. The solver applies constraints in repeated passes until they all hold. It does not solve one system of equations, so a few over-constrained or circular set-ups settle on a compromise instead of reporting a conflict.
+6. **Text gaps.** MTEXT has no dynamic (auto-height) columns and no automatic renumbering when you insert a list item. Fields cover dates, the file name, the layout name, system variables and object area, length, perimeter, radius and diameter, and update with UPDATEFIELD (not automatically on save or plot). DXF export writes MTEXT as plain lines of text.
+7. **Interface customisation.** You can add your own ribbon tab, but the standard ribbon tabs and menus can't be rearranged.
+
+## Viewport visual styles (added after the review)
+
+- Inside a layout viewport (MSPACE), VSCURRENT or the [visual style] menu sets that viewport's own style, so one viewport can be shaded Conceptual while another shows a 2D wireframe plan. The style is saved with the viewport.
+
+## Clickable constraint badges (added after the review)
+
+- Select constrained objects to see their constraint badges. Click the × on a badge to delete that constraint (undo brings it back). Click a dimensional badge (d1=80) to type a new value or formula. Click a geometric badge to select every object that constraint ties together.
+
+## MTEXT lists and fields (added after the review)
+
+- The text editor has Bulleted, Numbered and Lettered list buttons. Lists use a hanging indent, so wrapped lines line up with the text, and they are stored in standard MTEXT paragraph codes.
+- FIELD places text that fills itself in: the date (any format), the file name, the layout name, a system variable, or an object's area, length, perimeter, radius or diameter (with a conversion factor such as 0.000001 for mm² to m²). The text editor's Field menu inserts date, file name and layout fields. UPDATEFIELD refreshes them after the drawing changes.
+
+## Custom ribbon tab (added after the review)
+
+- CUI → Ribbon builds your own ribbon tab: name it, then add panels and buttons for any command, alias or recorded action macro. Buttons can be reordered and removed. The tab is kept in this browser.
 
 ## 3D views in layout viewports (added after the review)
 

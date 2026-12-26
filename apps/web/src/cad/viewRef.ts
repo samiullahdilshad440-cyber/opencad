@@ -1,5 +1,5 @@
 import type { StandardView, Vec2, VisualStyleName } from '@opencad/cad-core';
-import { VISUAL_STYLE_LABELS } from '@opencad/cad-core';
+import { activeViewport, currentTab, isViewport, VISUAL_STYLE_LABELS } from '@opencad/cad-core';
 import { host, useUi } from '../state/store';
 import { setTitleGetter, ViewController } from './ViewController';
 
@@ -34,6 +34,21 @@ useUi.subscribe((s, prev) => {
 });
 
 export const setVisualStyle = (style: VisualStyleName) => {
+  // Inside a layout viewport (MSPACE) the style belongs to that viewport, and plots with it.
+  const { doc } = useUi.getState();
+  const vp = activeViewport(doc);
+  if (vp && currentTab(doc) !== 'Model') {
+    try {
+      doc.undo.begin('VSCURRENT');
+      doc.modifyEntity(vp.handle, (x) => {
+        if (!isViewport(x)) return x;
+        const { style: _s, ...rest } = x.vport;
+        return { ...x, vport: { ...rest, ...(style !== '2dwireframe' && { style }) } };
+      });
+    } catch (e) { useUi.getState().engine.print(e instanceof Error ? e.message : String(e)); } finally { doc.undo.end(); }
+    view.requestFrame();
+    return;
+  }
   useUi.setState({ visualStyle: style });
   view.requestFrame();
 };
@@ -63,7 +78,12 @@ host.view = (a) => {
     }
   }
 };
-host.viewState = () => ({ visualStyle: useUi.getState().visualStyle, perspective: view.view.perspective });
+host.fileName = () => useUi.getState().fileName;
+host.viewState = () => {
+  const { doc, visualStyle } = useUi.getState();
+  const vp = currentTab(doc) !== 'Model' ? activeViewport(doc) : null;
+  return { visualStyle: vp ? vp.vport.style ?? '2dwireframe' : visualStyle, perspective: view.view.perspective };
+};
 
 export const viewActions = {
   zoomExtents: () => view.zoomExtents(),

@@ -1,5 +1,5 @@
 import {
-  angleOf, applyOrtho, constraintList, applyPolar, bboxAround, containsBBox, dist, entityBBox, entityDistance, formatLength, formatNumber,
+  angleOf, applyOrtho, constraintList, deleteConstraint, describeConstraint, applyPolar, bboxAround, containsBBox, dist, entityBBox, entityDistance, formatLength, formatNumber,
   activeViewport, currentTab, enterViewport, exitViewport, getLayout, isViewport, layoutViewports, vportBox, vportOutline, vpFrozen,
   GRIP_MODES, gripPoints, gripResult, hasAttributes, intersect, intersectsBBox, isDimension, leafEntities, normAngle, polar, rad2deg, resolveOsnap, segment, snapToGrid, toPrims,
   translation, ucsFromSysvars, ucsToWorld, worldToUcs,
@@ -468,6 +468,8 @@ export class ViewController {
 
   private onMove = (e: PointerEvent) => {
     const s = this.screenPoint(e);
+    const hb = this.badges.length ? this.badgeAt(s)?.id ?? null : null;
+    if (hb !== this.hoverBadge) { this.hoverBadge = hb; this.requestFrame(); }
     if (this.panning) {
       this.view.pan(s.x - this.panning.x, s.y - this.panning.y);
       this.panning = s;
@@ -522,6 +524,7 @@ export class ViewController {
     const now = performance.now(), lc = this.lastClick;
     this.lastClick = { t: now, s };
     const dbl = !!lc && now - lc.t < 450 && Math.hypot(s.x - lc.s.x, s.y - lc.s.y) < 6;
+    if (this.badgeClick(s)) { this.lastClick = null; return; }
     if (this.viewportClick(s, dbl)) { if (dbl) this.lastClick = null; return; }
     if (dbl && !this.engine.isActive && this.onDoubleClick(s)) { this.lastClick = null; return; }
     this.onLeftClick(e.shiftKey);
@@ -1007,6 +1010,7 @@ export class ViewController {
       viewports.push({
         clip: this.rectOnScreen(pv, vportBox(vp)), view: act && vp.handle === act.handle ? this.view : this.viewportView(vp, pv),
         ...(vp.vport.frozen?.length && { frozen: vp.vport.frozen }),
+        ...(vp.vport.style && { style: vp.vport.style }),
         annoScale: 1 / vp.vport.scale,
         ...(outline && { outline: outline.map((q) => { const sp = pv.worldToScreen(v3(q.x, q.y, 0)); return { x: sp.x, y: sp.y }; }) }),
       });
@@ -1119,7 +1123,40 @@ export class ViewController {
   }
 
   /** Constraint bar: a small badge per constraint on the selected objects (H, V, ∥, ⊥, ●, ◎, =, 🔒, d1 …). */
+  /** Constraint badges on screen this frame (label and × parts), for clicks and hover. */
+  private badges: { x: number; y: number; w: number; h: number; id: number; del: boolean }[] = [];
+  private hoverBadge: number | null = null;
+
+  private badgeAt(s: Vec2) {
+    return this.badges.find((b) => s.x >= b.x && s.x <= b.x + b.w && s.y >= b.y && s.y <= b.y + b.h) ?? null;
+  }
+
+  /**
+   * Click on a constraint badge: × deletes the constraint; a dimensional
+   * label asks for a new value or formula at the command line; a geometric
+   * label selects the objects it ties together.
+   */
+  private badgeClick(s: Vec2): boolean {
+    const b = this.badgeAt(s);
+    if (!b || this.engine.isActive) return false;
+    const c = constraintList(this.doc).find((x) => x.id === b.id);
+    if (!c) return false;
+    if (b.del) {
+      if (deleteConstraint(this.doc, c.id)) this.engine.print(`Constraint deleted: ${describeConstraint(this.doc, c)}`);
+    } else if (c.name) {
+      this.engine.run('PARAMETERS');
+      this.engine.submitText('Edit');
+      this.engine.submitText(c.name);
+    } else {
+      this.engine.print(describeConstraint(this.doc, c));
+      this.cb.onSelectionChange([c.a.h, ...(c.b ? [c.b.h] : []), ...(c.c ? [c.c.h] : [])].filter((h, i, a) => a.indexOf(h) === i));
+    }
+    this.requestFrame();
+    return true;
+  }
+
   private drawConstraintBadges(ctx: CanvasRenderingContext2D): void {
+    this.badges = [];
     const list = constraintList(this.doc);
     if (!list.length) return;
     const sel = new Set(this.cb.getSelection());
@@ -1128,11 +1165,11 @@ export class ViewController {
       horizontal: 'H', vertical: 'V', parallel: '∥', perpendicular: '⊥', coincident: '●', concentric: '◎', equal: '=', fix: '⚲',
       tangent: 'T', collinear: 'Y', symmetric: '[]',
     };
-    const perObj = new Map<string, string[]>();
+    const perObj = new Map<string, { tag: string; id: number }[]>();
     for (const c of list) for (const r of [c.a, c.b, c.c]) {
       if (!r || !sel.has(r.h)) continue;
       const tag = c.name ? `${c.expr ? 'fx:' : ''}${c.name}=${+((c.value ?? 0).toFixed(3))}${c.kind === 'angular' ? '°' : ''}` : sym[c.kind] ?? '?';
-      perObj.set(r.h, [...(perObj.get(r.h) ?? []), tag]);
+      perObj.set(r.h, [...(perObj.get(r.h) ?? []), { tag, id: c.id }]);
     }
     ctx.save();
     ctx.font = '11px system-ui, sans-serif';
@@ -1144,14 +1181,19 @@ export class ViewController {
       if (!s.visible) continue;
       let x = s.x + 10;
       const y = s.y + 14;
-      for (const t of tags) {
-        const w = ctx.measureText(t).width + 8;
-        ctx.fillStyle = 'rgba(30,38,50,0.92)';
+      for (const { tag: t, id } of tags) {
+        // Label, then a × that deletes the constraint. Hovering one lights up every badge of that constraint.
+        const lw = ctx.measureText(t).width + 8, w = lw + 13;
+        const hot = this.hoverBadge === id;
+        ctx.fillStyle = hot ? 'rgba(43,95,148,0.95)' : 'rgba(30,38,50,0.92)';
         ctx.fillRect(x, y - 8, w, 16);
-        ctx.strokeStyle = '#6b7b90';
+        ctx.strokeStyle = hot ? '#8fc1f0' : '#6b7b90';
         ctx.strokeRect(x + 0.5, y - 7.5, w - 1, 15);
         ctx.fillStyle = '#e8eef6';
         ctx.fillText(t, x + 4, y);
+        ctx.fillStyle = hot ? '#ffb4b4' : '#9aa7b8';
+        ctx.fillText('×', x + lw + 1, y);
+        this.badges.push({ x, y: y - 8, w: lw, h: 16, id, del: false }, { x: x + lw, y: y - 8, w: 13, h: 16, id, del: true });
         x += w + 2;
       }
     }

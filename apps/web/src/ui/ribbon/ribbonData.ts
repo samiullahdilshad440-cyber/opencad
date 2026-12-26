@@ -1,4 +1,5 @@
 import type { Workspace } from '../../state/store';
+import type { CustomRibbon } from '../shell/shortcuts';
 
 /**
  * Ribbon layout as data. Tab, panel and tool grouping follows the standard
@@ -158,4 +159,13 @@ const MODELING_3D: RibbonTab[] = [
   ...DRAFTING.filter((t) => ['Annotate', 'View', 'Manage', 'Output'].includes(t.name)),
 ];
 
-export const ribbonFor = (w: Workspace): RibbonTab[] => (w === '3D Modeling' ? MODELING_3D : DRAFTING);
+/** The workspace's tabs, plus the user's own tab (CUI → Ribbon) when it has buttons. */
+export const ribbonFor = (w: Workspace, custom?: CustomRibbon): RibbonTab[] => {
+  const tabs = w === '3D Modeling' ? MODELING_3D : DRAFTING;
+  const panels = custom?.panels.filter((p) => p.tools.length) ?? [];
+  if (!panels.length) return tabs;
+  // A button for a command that the standard ribbon has takes that button's icon.
+  const icons = new Map<string, string>();
+  for (const t of [...DRAFTING, ...MODELING_3D]) for (const p of t.panels) if ('tools' in p) for (const x of p.tools) if (!icons.has(x.cmd)) icons.set(x.cmd, x.icon);
+  return [...tabs, { name: custom!.name, panels: panels.map((p) => ({ title: p.title, tools: p.tools.map((x) => T(x.cmd, x.label, icons.get(x.cmd.toUpperCase()) ?? 'settings', 'large')) })) }];
+};
