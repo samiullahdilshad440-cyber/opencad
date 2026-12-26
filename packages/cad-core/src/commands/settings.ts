@@ -108,7 +108,11 @@ const lweightCli: CommandDefinition['run'] = function* (ctx) {
 
 const styleCli: CommandDefinition['run'] = function* (ctx) {
   ctx.print('Text style "Standard" (font: sans-serif).');
-  const h = yield { type: 'distance', message: 'Specify height of text', defaultValue: (ctx.doc.sysvars.TEXTSIZE as number) ?? 2.5 };
+  const a = yield { type: 'keyword', message: 'Annotative', keywords: ['Yes', 'No'], defaultValue: ctx.doc.sysvars.ANNOTEXT === 1 ? 'Yes' : 'No' };
+  if (a.kind === 'keyword') ctx.doc.setSysVar('ANNOTEXT', a.value === 'Yes' ? 1 : 0);
+  else if (a.kind !== 'none') return;
+  const anno = ctx.doc.sysvars.ANNOTEXT === 1;
+  const h = yield { type: 'distance', message: anno ? 'Specify paper text height' : 'Specify height of text', defaultValue: (ctx.doc.sysvars.TEXTSIZE as number) ?? 2.5 };
   if (h.kind === 'number' && h.value > 0) ctx.doc.setSysVar('TEXTSIZE', h.value);
 };
 
@@ -124,9 +128,14 @@ export const DIM_VARS: { name: string; label: string; kind: 'length' | 'number' 
 ];
 
 const dimstyleCli: CommandDefinition['run'] = function* (ctx) {
-  ctx.print('Current dimension style: Standard');
-  const r = yield { type: 'keyword', message: 'Enter a dimension style option', keywords: ['STatus', 'Variables'], defaultValue: 'STatus' };
+  ctx.print(`Current dimension style: Standard${ctx.doc.sysvars.DIMANNO === 1 ? '  Annotative: Yes' : ''}`);
+  const r = yield { type: 'keyword', message: 'Enter a dimension style option', keywords: ['ANnotative', 'STatus', 'Variables'], defaultValue: 'STatus' };
   if (r.kind !== 'keyword') return;
+  if (r.value === 'ANnotative') {
+    const a = yield { type: 'keyword', message: 'Make the dimension style annotative', keywords: ['Yes', 'No'], defaultValue: ctx.doc.sysvars.DIMANNO === 1 ? 'Yes' : 'No' };
+    if (a.kind === 'keyword') ctx.doc.setSysVar('DIMANNO', a.value === 'Yes' ? 1 : 0);
+    return;
+  }
   for (const v of DIM_VARS) {
     const val = ctx.doc.sysvars[v.name];
     ctx.print(`${v.name.padEnd(9)} ${String(v.kind === 'length' && typeof val === 'number' ? fmtLen(ctx, val) : val ?? (v.name === 'DIMCEN' ? 2.5 : 0)).padEnd(12)} ${v.label}`);

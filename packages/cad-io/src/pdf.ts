@@ -16,6 +16,16 @@ export interface PdfOptions extends PlotOptions {
 }
 
 const PT = 72 / 25.4;
+
+/** JPEG bytes of a data: URL, as hex for an ASCIIHexDecode stream (keeps the file ASCII), or null for other formats. */
+const jpegHex = (url: string): string | null => {
+  const m = /^data:image\/jpe?g;base64,(.*)$/i.exec(url);
+  if (!m) return null;
+  const bin = atob(m[1]!);
+  let hex = '';
+  for (let i = 0; i < bin.length; i++) hex += bin.charCodeAt(i).toString(16).padStart(2, '0');
+  return hex;
+};
 const f = (v: number) => (Math.round(v * 1000) / 1000).toString();
 
 /** PDF string literal, WinAnsi-encoded, ASCII-safe (octal escapes for 128–255). */
@@ -74,8 +84,29 @@ export const writePdf = (snap: DocumentSnapshot, opts: PdfOptions = {}): string 
     else if (c) c0.push(`q ${X(c.minX)} ${Y(c.minY)} ${f((c.maxX - c.minX) * s)} ${f((c.maxY - c.minY) * s)} re W n`);
   };
   const c0 = c;
+  // Raster images: one JPEG XObject per picture; fades use a constant-alpha graphics state.
+  const images = new Map<string, { name: string; obj: string }>();
+  const alphas = new Map<string, string>();
   for (const it of plot.items) {
     setClip(it.clip);
+    if (it.kind === 'image') {
+      let im = images.get(it.data);
+      if (!im) {
+        const hex = jpegHex(it.data);
+        if (hex == null) continue;
+        im = { name: `Im${images.size + 1}`, obj: `<< /Type /XObject /Subtype /Image /Width ${it.w} /Height ${it.h} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter [/ASCIIHexDecode /DCTDecode] /Length ${hex.length + 1} >>\nstream\n${hex}>\nendstream` };
+        images.set(it.data, im);
+      }
+      let gs = '';
+      if (it.opacity < 1) {
+        const a = f(it.opacity);
+        if (!alphas.has(a)) alphas.set(a, `GS${alphas.size + 1}`);
+        gs = `/${alphas.get(a)} gs `;
+      }
+      const { origin: o, u, v } = it;
+      c.push(`q ${it.poly.map((p, i) => `${X(p.x)} ${Y(p.y)} ${i ? 'l' : 'm'}`).join(' ')} h W n ${gs}${f(u.x * s)} ${f(u.y * s)} ${f(v.x * s)} ${f(v.y * s)} ${X(o.x)} ${Y(o.y)} cm /${im.name} Do Q`);
+      continue;
+    }
     style(it.rgb, it.weight, it.kind === 'path' ? it.dash : []);
     if (it.kind === 'path' || it.kind === 'fill') {
       const ops: string[] = [];
@@ -92,19 +123,27 @@ export const writePdf = (snap: DocumentSnapshot, opts: PdfOptions = {}): string 
     } else {
       const size = (it.height * s) / 0.718; // Helvetica cap height
       const co = Math.cos(it.rotation), si = Math.sin(it.rotation);
-      c.push(`BT /F1 ${f(size)} Tf ${f(co)} ${f(si)} ${f(-si)} ${f(co)} ${X(it.x)} ${Y(it.y)} Tm ${pdfString(it.value)} Tj ET`);
+      const font = it.bold ? (it.italic ? 'F4' : 'F2') : it.italic ? 'F3' : 'F1';
+      c.push(`BT /${font} ${f(size)} Tf ${f(co)} ${f(si)} ${f(-si)} ${f(co)} ${X(it.x)} ${Y(it.y)} Tm ${pdfString(it.value)} Tj ET`);
     }
   }
 
   setClip(undefined);
   const content = c.join('\n');
+  const imgs = [...images.values()];
+  /** Object numbers of the bold / oblique / bold-oblique fonts (after the images). */
+  const fontObj = (i: number) => 7 + imgs.length + i;
+  const xobj = imgs.length ? ` /XObject << ${imgs.map((im, i) => `/${im.name} ${7 + i} 0 R`).join(' ')} >>` : '';
+  const gstate = alphas.size ? ` /ExtGState << ${[...alphas].map(([a, n]) => `/${n} << /ca ${a} /CA ${a} >>`).join(' ')} >>` : '';
   const objects = [
     '<< /Type /Catalog /Pages 2 0 R >>',
     '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
-    `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${f(W)} ${f(H)}] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>`,
+    `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${f(W)} ${f(H)}] /Contents 4 0 R /Resources << /Font << /F1 5 0 R /F2 ${fontObj(0)} 0 R /F3 ${fontObj(1)} 0 R /F4 ${fontObj(2)} 0 R >>${xobj}${gstate} >> >>`,
     `<< /Length ${content.length} >>\nstream\n${content}\nendstream`,
     '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>',
     `<< /Producer (OpenCAD) /Title ${pdfString(opts.title ?? 'Drawing')} >>`,
+    ...imgs.map((im) => im.obj),
+    ...['Helvetica-Bold', 'Helvetica-Oblique', 'Helvetica-BoldOblique'].map((b) => `<< /Type /Font /Subtype /Type1 /BaseFont /${b} /Encoding /WinAnsiEncoding >>`),
   ];
   let out = '%PDF-1.4\n';
   const offsets: number[] = [];

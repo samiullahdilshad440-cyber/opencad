@@ -14,11 +14,13 @@ import { Viewport } from './ui/shell/Viewport';
 
 // Palettes are split out of the initial bundle (opened on demand).
 const LayerManager = lazy(() => import('./ui/palettes/LayerManager').then((m) => ({ default: m.LayerManager })));
+const ToolPalettes = lazy(() => import('./ui/palettes/ToolPalettes').then((m) => ({ default: m.ToolPalettes })));
 const PropertiesPalette = lazy(() => import('./ui/palettes/PropertiesPalette').then((m) => ({ default: m.PropertiesPalette })));
 
 export const App = () => {
   const showLayers = useUi((s) => s.showLayers);
   const showProperties = useUi((s) => s.showProperties);
+  const showToolPalettes = useUi((s) => s.showToolPalettes);
   useEffect(() => installKeyboard(), []);
   useEffect(() => { void initCloud(); }, []);
   useEffect(() => {
@@ -38,6 +40,7 @@ export const App = () => {
         <Suspense fallback={null}>
           {showProperties && <PropertiesPalette />}
           {showLayers && <LayerManager />}
+          {showToolPalettes && <ToolPalettes />}
         </Suspense>
       </div>
       <StatusBar />

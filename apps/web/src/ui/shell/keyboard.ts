@@ -31,6 +31,7 @@ export const installKeyboard = () => {
         o: () => { if (confirmDiscard()) openDrawing(); },
         n: () => { if (confirmDiscard()) s.newDrawing(); },
         '1': () => s.set('showProperties', !s.showProperties),
+        '3': () => s.set('showToolPalettes', !s.showToolPalettes),
         c: () => { if (!isTextField(e.target) && s.selection.length) runCommand('COPYCLIP'); },
         x: () => { if (!isTextField(e.target) && s.selection.length) runCommand('CUTCLIP'); },
         v: () => { if (!isTextField(e.target)) runCommand('PASTECLIP'); },

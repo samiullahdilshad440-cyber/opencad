@@ -155,7 +155,7 @@ export const viewportModelWindow = (vp: ViewportEntity): BBox => {
 export const mmPerDrawingUnit = (insunits: unknown): number =>
   ({ 1: 25.4, 2: 304.8, 4: 1, 5: 10, 6: 1000 } as Record<number, number>)[Number(insunits)] ?? 1;
 
-export const isImperial = (doc: CadDocument): boolean => [1, 2].includes(Number(doc.sysvars.INSUNITS));
+export const isImperial = (doc: { sysvars: Record<string, unknown> }): boolean => [1, 2].includes(Number(doc.sysvars.INSUNITS));
 
 /** Standard scales as real ratios (paper length / real length). */
 const METRIC_RATIOS = [10, 5, 2, 1, 1 / 2, 1 / 5, 1 / 10, 1 / 20, 1 / 25, 1 / 50, 1 / 100, 1 / 200, 1 / 250, 1 / 500, 1 / 1000, 1 / 2000, 1 / 5000];
@@ -187,7 +187,7 @@ export const standardScales = (doc: CadDocument): [number, string][] => {
  * Parse a scale as typed: "1:100", "1/100", "0.01", "1/100xp",
  * "1/4\"=1'", "1/4\"=1'-0\"", "3\"=1'-0\"". Returns paper mm per model unit.
  */
-export const parseScale = (doc: CadDocument, text: string): number | null => {
+export const parseScale = (doc: { sysvars: Record<string, unknown> }, text: string): number | null => {
   const t = text.trim().toLowerCase().replace(/xp$/, '').trim();
   const mm = mmPerDrawingUnit(doc.sysvars.INSUNITS);
   const num = (s: string): number => {

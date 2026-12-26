@@ -31,6 +31,19 @@ export interface EntityBase {
   transparency: number;
   /** Owner space: model or a layout name. */
   space: 'model' | string;
+  /** Annotative object (text, MTEXT, dimensions): sized per annotation scale. */
+  anno?: AnnoMeta;
+}
+
+/**
+ * Annotation scales an annotative object supports, as model units per paper
+ * unit (1:50 → 50). The stored geometry is the representation for `at`;
+ * dimensions keep their other representations' pieces in `reps` (by scale).
+ */
+export interface AnnoMeta {
+  scales: number[];
+  at: number;
+  reps?: Record<string, CadEntity[]>;
 }
 
 export interface LineEntity extends EntityBase { type: 'LINE'; start: Vec2; end: Vec2 }
@@ -57,6 +70,21 @@ export interface PolylineEntity extends EntityBase {
   constantWidth: number;
   /** Set on a paper-space layout viewport: the closed outline is the viewport's edge. */
   vport?: VportMeta;
+  /** Set on a raster image (IMAGEATTACH): the closed outline is the clip boundary. */
+  image?: ImageMeta;
+}
+/**
+ * Raster image placement. Pixel (0,0) is the image's bottom-left; world =
+ * origin + u*px + v*py with px,py in 0..1 across the whole picture. Pixel data
+ * lives in the sysvar `_IMG_<id>` so copies share it.
+ */
+export interface ImageMeta {
+  id: string;
+  origin: Vec2;
+  u: Vec2;
+  v: Vec2;
+  /** 0..100, IMAGEADJUST Fade. */
+  fade?: number;
 }
 /**
  * Layout viewport (MVIEW). The outline lives in paper space; `center` is the
@@ -84,6 +112,10 @@ export interface TextEntity extends EntityBase {
    * holds paragraphs separated by "\n", wrapped to `width` (0 = no wrapping).
    */
   mtext?: MTextFrame;
+  /** Character style (set on the runs of formatted MTEXT; TEXT may carry it too). */
+  bold?: boolean;
+  italic?: boolean;
+  font?: string;
 }
 
 /** An attribute definition: a named, fill-in text field of a block (title block fields, door numbers). */

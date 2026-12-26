@@ -24,6 +24,21 @@ export interface EngineState {
 }
 
 export type EngineListener = (s: EngineState) => void;
+
+/** One recorded input of the action recorder: a command start, typed text, a pick, a selection. */
+export type MacroStep =
+  | { k: 'cmd'; v: string }
+  | { k: 'text'; v: string }
+  | { k: 'pt'; p: Vec2 }
+  | { k: 'sel'; h: Handle[] }
+  | { k: 'ent'; h: Handle; p: Vec2 };
+
+/** Saved action macros live in the drawing (sysvar _MACROS) so they travel with it. */
+export const macroList = (doc: CadDocument): Record<string, MacroStep[]> =>
+  (doc.sysvars._MACROS as Record<string, MacroStep[]> | undefined) ?? {};
+
+/** Commands the recorder never records (they control it). */
+const RECORDER_CMDS = new Set(['ACTRECORD', 'ACTSTOP', 'ACTUSERMESSAGE', 'ACTUSERINPUT', 'ACTPLAY', 'ACTMANAGER']);
 export type HistoryListener = (line: string) => void;
 
 const kwDisplay = (k: Keyword | string) => (typeof k === 'string' ? k : k.display);
@@ -73,8 +88,115 @@ export class CommandEngine {
 
   state: EngineState = { command: null, prompt: null, promptText: 'Command:', osnapOverride: null };
 
+  /** Action recorder: inputs collected since ACTRECORD, or null when not recording. */
+  recording: MacroStep[] | null = null;
+  private playing = false;
+  /** A macro waiting for the command that asked for it (ACTPLAY) to finish. */
+  private pendingMacro: MacroStep[] | null = null;
+  private recordListeners = new Set<(on: boolean) => void>();
+  onRecording(fn: (on: boolean) => void): () => void { this.recordListeners.add(fn); return () => this.recordListeners.delete(fn); }
+  setRecording(on: boolean): void {
+    this.recording = on ? [] : null;
+    for (const l of this.recordListeners) l(on);
+  }
+  private rec(step: MacroStep): void { if (this.recording && !this.playing) this.recording.push(step); }
+
+  /** Replay a recorded macro (after the current command, if one is running). */
+  playMacro(steps: MacroStep[]): void {
+    if (this.gen) { this.pendingMacro = steps; return; }
+    this.playing = true;
+    try {
+      for (const s of steps) {
+        switch (s.k) {
+          case 'cmd': this.run(s.v); break;
+          case 'text': this.submitText(s.v); break;
+          case 'pt': this.submitPoint(s.p, { fromMouse: false }); break;
+          case 'sel': this.submitSelection(s.h.filter((h) => this.doc.entities.has(h))); break;
+          case 'ent': if (this.doc.entities.has(s.h)) this.submitEntity(s.h, s.p); break;
+        }
+      }
+    } finally { this.playing = false; }
+  }
+
   constructor(readonly doc: CadDocument, public host: CommandHost = {}) {
-    this.register(aliasEditCommand(this.aliases));
+    this.register(aliasEditCommand(this.aliases), ...this.recorderCommands());
+  }
+
+  /**
+   * The action recorder: ACTRECORD starts collecting every command, typed
+   * answer, pick and selection; ACTSTOP saves them as a named macro, which
+   * then runs by typing its name (or ACTPLAY / the Tool Palette).
+   */
+  private recorderCommands(): CommandDefinition[] {
+    const engine = this;
+    const valid = /^[A-Za-z][A-Za-z0-9_-]*$/;
+    return [
+      {
+        name: 'ACTRECORD', noUndo: true,
+        *run(ctx) {
+          if (engine.recording) { ctx.print('The Action Recorder is already recording. ACTSTOP ends it.'); return; }
+          engine.setRecording(true);
+          ctx.print('Action Recorder: recording. Run the commands to record, then ACTSTOP to save the macro.');
+        },
+      },
+      {
+        name: 'ACTSTOP',
+        *run(ctx) {
+          const steps = engine.recording;
+          if (!steps) { ctx.print('The Action Recorder is not recording.'); return; }
+          engine.setRecording(false);
+          if (!steps.length) { ctx.print('Nothing was recorded.'); return; }
+          for (;;) {
+            const r = yield { type: 'string', message: 'Action macro name (Enter discards the recording)', allowNone: true };
+            if (r.kind !== 'string' || !r.value.trim()) { ctx.print('Recording discarded.'); return; }
+            const name = r.value.trim();
+            if (!valid.test(name)) { ctx.print('A name starts with a letter and uses letters, digits, - and _.'); continue; }
+            if (engine.aliases.resolve(name)) { ctx.print(`"${name.toUpperCase()}" is already a command or alias.`); continue; }
+            ctx.doc.setSysVar('_MACROS', { ...macroList(ctx.doc), [name.toUpperCase()]: steps });
+            ctx.print(`Action macro ${name.toUpperCase()} saved (${steps.length} steps). Type its name to play it.`);
+            return;
+          }
+        },
+      },
+      {
+        name: 'ACTPLAY', noUndo: true,
+        *run(ctx) {
+          const names = Object.keys(macroList(ctx.doc));
+          if (!names.length) { ctx.print('No action macros. Record one with ACTRECORD.'); return; }
+          const r = yield { type: 'string', message: `Macro to play [${names.join('/')}]`, defaultValue: names[0] };
+          const n = (r.kind === 'string' ? r.value : r.kind === 'none' ? names[0]! : '').trim().toUpperCase();
+          const m = macroList(ctx.doc)[n];
+          if (!m) { if (n) ctx.print(`No action macro "${n}".`); return; }
+          engine.playMacro(m);
+        },
+      },
+      {
+        name: 'ACTMANAGER',
+        *run(ctx) {
+          const k = yield { type: 'keyword', message: 'Action macros', keywords: ['List', 'Rename', 'Delete'], defaultValue: 'List' };
+          const opt = k.kind === 'keyword' ? k.value : k.kind === 'none' ? 'List' : null;
+          if (!opt) return;
+          const all = macroList(ctx.doc);
+          if (opt === 'List') {
+            const lines = Object.entries(all).map(([n, st]) => `  ${n}: ${st.filter((x) => x.k === 'cmd').map((x) => (x as { v: string }).v.toUpperCase()).join(', ')} (${st.length} steps)`);
+            ctx.print(lines.length ? lines.join('\n') : 'No action macros.');
+            return;
+          }
+          const r = yield { type: 'string', message: 'Macro name' };
+          const n = r.kind === 'string' ? r.value.trim().toUpperCase() : '';
+          if (!all[n]) { if (n) ctx.print(`No action macro "${n}".`); return; }
+          const rest = { ...all };
+          const steps = rest[n]!;
+          delete rest[n];
+          if (opt === 'Delete') { ctx.doc.setSysVar('_MACROS', rest); ctx.print(`${n} deleted.`); return; }
+          const t = yield { type: 'string', message: 'New name' };
+          const nn = t.kind === 'string' ? t.value.trim().toUpperCase() : '';
+          if (!valid.test(nn) || engine.aliases.resolve(nn) || rest[nn]) { ctx.print('That name cannot be used.'); return; }
+          ctx.doc.setSysVar('_MACROS', { ...rest, [nn]: steps });
+          ctx.print(`${n} renamed to ${nn}.`);
+        },
+      },
+    ];
   }
 
   // ─── Registration & subscription ─────────────────────────────────────────
@@ -118,6 +240,11 @@ export class CommandEngine {
       if (!this.defs.has(name)) this.defs.set(name, setvarCommand(name));
       r = { command: name, dash: false, transparent: true };
     }
+    if (!r && !this.gen) {
+      // A saved action macro runs by typing its name.
+      const m = Object.entries(macroList(this.doc)).find(([n]) => n.toUpperCase() === input.trim().toUpperCase());
+      if (m) { this.print(`Command: ${m[0]}`); this.playMacro(m[1]); this.print(`Action macro ${m[0]} played.`); return true; }
+    }
     if (!r) { this.print(`Unknown command "${input.trim().toUpperCase()}".  Press F1 for help.`); return false; }
     const def = this.defs.get(r.command);
     if (!def) { this.print(`${r.command} is not available yet in this build.`); return false; }
@@ -133,6 +260,7 @@ export class CommandEngine {
         return false;
       } else this.cancel();
     }
+    if (!RECORDER_CMDS.has(def.name)) this.rec({ k: 'cmd', v: input.trim() });
     this.aliases.noteUsage(r.command);
     this.lastCommand = input.trim();
     this.print(nested ? `>>${input.trim().replace(/^'/, '').toUpperCase()}` : `Command: ${input.trim().toUpperCase()}`);
@@ -185,6 +313,7 @@ export class CommandEngine {
     this.gen = null;
     this.def = null;
     this.setState({ command: null, prompt: null, promptText: 'Command:', osnapOverride: null });
+    if (this.pendingMacro) { const m = this.pendingMacro; this.pendingMacro = null; queueMicrotask(() => this.playMacro(m)); }
     if (this.pendingPickfirst) {
       this.selection = this.pendingPickfirst.filter((h) => this.doc.entities.has(h));
       this.pendingPickfirst = null;
@@ -226,6 +355,7 @@ export class CommandEngine {
     }
     const p = this.state.prompt!;
     this.print(`${this.state.promptText} ${text}`);
+    if (!text.startsWith("'") || text.length === 1) this.rec({ k: 'text', v: raw });
 
     // Transparent command inside another command ('ZOOM, 'PAN, 'GRID …).
     if (text.startsWith("'") && text.length > 1) { this.run(text); return; }
@@ -296,6 +426,7 @@ export class CommandEngine {
     if (fromMouse && this.doc.sysvars.ORTHOMODE && 'base' in p && p.base && this.state.osnapOverride === null) {
       pt = applyOrtho(p.base, pt);
     }
+    this.rec({ k: 'pt', p: pt });
     switch (p.type) {
       case 'point': return this.acceptPoint(pt);
       case 'distance': return p.base ? this.step({ kind: 'number', value: dist(p.base, pt) }) : this.step({ kind: 'point', point: pt });
@@ -307,12 +438,14 @@ export class CommandEngine {
   /** Selection from window/crossing/pick in the view, for "Select objects:". */
   submitSelection(handles: Handle[]): void {
     if (!this.gen) { this.selection = expandGroups(this.doc, handles); return; }
+    this.rec({ k: 'sel', h: handles });
     this.step({ kind: 'selection', handles });
   }
 
   /** Single-entity pick for "Select object:" prompts (TRIM, OFFSET, FILLET…). */
   submitEntity(handle: Handle, point: Vec2): void {
     if (!this.gen) return;
+    this.rec({ k: 'ent', h: handle, p: point });
     this.step({ kind: 'entity', handle, point });
   }
 

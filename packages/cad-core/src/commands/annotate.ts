@@ -1,3 +1,4 @@
+import { annotativeText, dimScale } from '../entities/annoscale';
 import type { EntityGeometry } from '../entities/types';
 import { deg2rad, rad2deg } from '../math/angle';
 import { dist, mid, type Vec2 } from '../math/vec';
@@ -100,9 +101,12 @@ const TEXT: CommandDefinition = {
       let h = height;
       // Align: the text fills the baseline, so the height follows from the length.
       if (just === 'Align' && fitWidth) h = Math.max(1e-6, fitWidth / (t.value.length * 0.6));
+      // Annotative text style: the typed height is the paper height.
+      const ann = just === 'Align' ? { height: h } : annotativeText(ctx.doc, h);
+      h = ann.height;
       const o = just === 'Align' || just === 'Fit' ? { x: 0, y: 0 } : justifyOffset(just, textWidth(t.value, h), h);
       const pos = { x: at.x + o.x * cos - o.y * sin, y: at.y + o.x * sin + o.y * cos };
-      add(ctx, { type: 'TEXT', position: pos, height: h, rotation: rot, value: t.value, style });
+      add(ctx, { type: 'TEXT', position: pos, height: h, rotation: rot, value: t.value, style, ...(ann.anno && { anno: ann.anno }) });
       const step = h * 1.6667;
       at = { x: at.x + sin * step, y: at.y - cos * step };
     }
@@ -133,7 +137,7 @@ export const linearIsVertical = (p1: Vec2, p2: Vec2, loc: Vec2): boolean => {
 const drawLinear = (
   ctx: CommandContext, p1: Vec2, p2: Vec2, loc: Vec2, orient: 'auto' | 'horizontal' | 'vertical' = 'auto', override?: string,
 ): void => {
-  const k = num(ctx, 'DIMSCALE', 1) || 1;
+  const k = dimScale(ctx.doc);
   const txt = num(ctx, 'DIMTXT', 2.5) * k, asz = num(ctx, 'DIMASZ', 2.5) * k, tsz = num(ctx, 'DIMTSZ', 0) * k;
   const exo = num(ctx, 'DIMEXO', 0.625) * k, exe = num(ctx, 'DIMEXE', 1.25) * k, gap = num(ctx, 'DIMGAP', 0.625) * k;
   let vertical: boolean;

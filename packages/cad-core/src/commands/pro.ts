@@ -1,3 +1,4 @@
+import { dimScale } from '../entities/annoscale';
 import { entityBBox, transformEntity } from '../entities/geometry';
 import { ringArea } from '../entities/hatch';
 import type { CadEntity, Color, DimMeta, EntityGeometry, Handle, InsertEntity, PolylineVertex } from '../entities/types';
@@ -654,7 +655,7 @@ function* chainDimensions(ctx: CommandContext, baseline: boolean): Gen<void> {
     meta = isDimension(e) ? e.dim : undefined;
     if (!usable(meta)) { ctx.print('Dimension must be linear or aligned.'); return; }
   }
-  const k = num(ctx, 'DIMSCALE', 1) || 1;
+  const k = dimScale(ctx.doc);
   const dli = num(ctx, 'DIMDLI', 3.75) * k;
   const marks: number[] = [];
   for (;;) {

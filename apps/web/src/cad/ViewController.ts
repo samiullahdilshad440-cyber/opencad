@@ -132,7 +132,14 @@ export class ViewController {
   /** DOM nodes written directly in the hot path. */
   coordsEl: HTMLElement | null = null;
   dynEl: HTMLElement | null = null;
-  cubeEl: HTMLElement | null = null;
+  private cubeElement: HTMLElement | null = null;
+  /** The ViewCube's 3D stage; a newly mounted cube (e.g. back from a layout tab) gets the current orientation at once. */
+  get cubeEl(): HTMLElement | null { return this.cubeElement; }
+  set cubeEl(el: HTMLElement | null) {
+    this.cubeElement = el;
+    this.cubeKey = '';
+    if (el) this.updateCube();
+  }
 
   constructor(private cb: ViewCallbacks) {
     this.view.target = v3(150, 100);
@@ -953,6 +960,7 @@ export class ViewController {
       viewports.push({
         clip: this.rectOnScreen(pv, vportBox(vp)), view: act && vp.handle === act.handle ? this.view : this.viewportView(vp, pv),
         ...(vp.vport.frozen?.length && { frozen: vp.vport.frozen }),
+        annoScale: 1 / vp.vport.scale,
         ...(outline && { outline: outline.map((q) => { const sp = pv.worldToScreen(v3(q.x, q.y, 0)); return { x: sp.x, y: sp.y }; }) }),
       });
     }
@@ -1069,11 +1077,14 @@ export class ViewController {
     if (!list.length) return;
     const sel = new Set(this.cb.getSelection());
     if (!sel.size || sel.size > GRIPOBJLIMIT) return;
-    const sym: Record<string, string> = { horizontal: 'H', vertical: 'V', parallel: '∥', perpendicular: '⊥', coincident: '●', concentric: '◎', equal: '=', fix: '⚲' };
+    const sym: Record<string, string> = {
+      horizontal: 'H', vertical: 'V', parallel: '∥', perpendicular: '⊥', coincident: '●', concentric: '◎', equal: '=', fix: '⚲',
+      tangent: 'T', collinear: 'Y', symmetric: '[]',
+    };
     const perObj = new Map<string, string[]>();
-    for (const c of list) for (const r of [c.a, c.b]) {
+    for (const c of list) for (const r of [c.a, c.b, c.c]) {
       if (!r || !sel.has(r.h)) continue;
-      const tag = c.name ? `${c.name}=${+((c.value ?? 0).toFixed(3))}` : sym[c.kind] ?? '?';
+      const tag = c.name ? `${c.expr ? 'fx:' : ''}${c.name}=${+((c.value ?? 0).toFixed(3))}${c.kind === 'angular' ? '°' : ''}` : sym[c.kind] ?? '?';
       perObj.set(r.h, [...(perObj.get(r.h) ?? []), tag]);
     }
     ctx.save();

@@ -106,22 +106,27 @@ export class TextBuilder {
     const [r, g, b] = colorRgb(color);
     const a = Math.round(255 * (1 - effectiveTransparency(e, layers) / 100));
     const flags = isAci7(color) ? FLAG_ACI7 : 0;
-    this.ensure(text.length);
+    // Italic: the glyph's up axis leans forward; bold: each glyph drawn twice, a hair apart (faux bold).
+    const lean = e.italic ? 0.21 : 0;
+    const passes = e.bold ? [0, 0.045] : [0];
+    this.ensure(text.length * passes.length);
     let pen = 0;
     for (const ch of text) {
       const gl = this.atlas.get(ch);
       if (ch !== ' ') {
-        const px = e.position.x + c * pen * em, py = e.position.y + s * pen * em;
-        let i = this.count * TEXT_F32;
-        const f = this.f32;
-        f[i++] = px - this.ox; f[i++] = py - this.oy; f[i++] = -this.oz;
-        f[i++] = c * em; f[i++] = s * em; f[i++] = -s * em; f[i++] = c * em;
-        f[i++] = gl.u0; f[i++] = gl.v0; f[i++] = gl.u1; f[i] = gl.v1;
-        let j = this.count * TEXT_U8;
-        this.u8[j++] = r; this.u8[j++] = g; this.u8[j++] = b; this.u8[j++] = a; this.u8[j] = flags;
-        this.count++;
+        for (const dx of passes) {
+          const px = e.position.x + c * (pen + dx) * em, py = e.position.y + s * (pen + dx) * em;
+          let i = this.count * TEXT_F32;
+          const f = this.f32;
+          f[i++] = px - this.ox; f[i++] = py - this.oy; f[i++] = -this.oz;
+          f[i++] = c * em; f[i++] = s * em; f[i++] = (-s + c * lean) * em; f[i++] = (c + s * lean) * em;
+          f[i++] = gl.u0; f[i++] = gl.v0; f[i++] = gl.u1; f[i] = gl.v1;
+          let j = this.count * TEXT_U8;
+          this.u8[j++] = r; this.u8[j++] = g; this.u8[j++] = b; this.u8[j++] = a; this.u8[j] = flags;
+          this.count++;
+        }
       }
-      pen += gl.advance;
+      pen += gl.advance * (e.bold ? 1.08 : 1);
     }
   }
 

@@ -1,3 +1,4 @@
+import { annoScale } from '../entities/annoscale';
 import type { CadEntity, DimMeta, InsertEntity } from '../entities/types';
 import { associate } from './dimrefs';
 import type { CommandContext } from './types';
@@ -51,6 +52,8 @@ export const asDimension = <T>(ctx: CommandContext, meta: DimMeta, draw: () => T
     doc.setBlock({ name, description: 'Dimension', entities: pieces });
     doc.addEntity({
       type: 'INSERT', block: name, position: { x: 0, y: 0 }, xAxis: { x: 1, y: 0 }, yAxis: { x: 0, y: 1 }, entities: pieces, dim: meta,
+      // Annotative dimension style: drawn at CANNOSCALE (dimScale) and tagged with it.
+      ...(doc.sysvars.DIMANNO === 1 && !regenerating && { anno: { scales: [annoScale(doc)], at: annoScale(doc) } }),
     } as Omit<InsertEntity, 'handle' | 'layer' | 'color' | 'linetype' | 'lineweight'>, props);
   });
   return result;

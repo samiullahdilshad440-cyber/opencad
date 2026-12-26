@@ -9,6 +9,7 @@ import { mat4FromAffine2, mat4Multiply } from '../math/mat4';
 import { solidMesh, transformMesh, type SolidMesh } from '../solids/mesh';
 import type { AttDef, CadEntity, EllipseEntity, HatchEntity, InsertEntity, PolylineEntity, SolidEntity, TextEntity } from './types';
 import { loopPoints, pointInHatch } from './hatch';
+import { hasFormatting, onTextMeasure, parseMText, runWidth, textAdvance, type MTextRun } from './mtextfmt';
 
 /** Huge extent used for bboxes of rays/xlines so they always hit viewport queries. */
 export const INFINITE_EXTENT = 1e12;
@@ -125,34 +126,129 @@ export const wrapParagraph = (value: string, height: number, width: number): str
   let cur = '';
   for (const w of value.split(/ +/)) {
     const next = cur ? `${cur} ${w}` : w;
-    if (cur && next.length * height * 0.6 > width) { out.push(cur); cur = w; } else cur = next;
+    if (cur && textAdvance(next, height) > width) { out.push(cur); cur = w; } else cur = next;
   }
   out.push(cur);
   return out;
 };
 
-const mtextCache = new WeakMap<TextEntity, TextEntity[]>();
+let mtextCache = new WeakMap<TextEntity, CadEntity[]>();
+onTextMeasure(() => { mtextCache = new WeakMap(); });
 
-/** A multiline text's lines as single-line TEXT, laid out in its frame. */
-export const mtextLines = (e: TextEntity): TextEntity[] => {
+/**
+ * A multiline text's lines as single-line TEXT, laid out in its frame. With
+ * format codes (bold, italic, colour, height, stacked fractions…) each styled
+ * run becomes its own TEXT, and underlines and fraction bars become LINEs.
+ */
+export const mtextLines = (e: TextEntity): CadEntity[] => {
   if (!e.mtext) return [e];
   let out = mtextCache.get(e);
   if (out) return out;
-  const { width, just = 'TL', spacing = 1 } = e.mtext;
+  out = hasFormatting(e.value) ? richLines(e) : plainLines(e);
+  mtextCache.set(e, out);
+  return out;
+};
+
+const plainLines = (e: TextEntity): TextEntity[] => {
+  const { width, just = 'TL', spacing = 1 } = e.mtext!;
   const h = e.height, lh = h * 1.6667 * spacing;
   const lines = e.value.split(/\r?\n/).flatMap((p) => wrapParagraph(p, h, width));
   const total = (lines.length - 1) * lh + h;
   const vy = just[0] === 'T' ? -h : just[0] === 'M' ? total / 2 - h : total - h;
   const c = Math.cos(e.rotation), s = Math.sin(e.rotation);
   const { mtext: _m, ...base } = e;
-  out = lines.map((t, i) => {
-    const w = t.length * h * 0.6;
+  return lines.map((t, i) => {
+    const w = textAdvance(t, h);
     const x = just[1] === 'L' ? 0 : just[1] === 'C' ? width / 2 - w / 2 : width - w;
     const y = vy - i * lh;
     return { ...base, value: t, position: { x: e.position.x + c * x - s * y, y: e.position.y + s * x + c * y } };
   }).filter((l) => l.value.trim());
-  mtextCache.set(e, out);
-  return out;
+};
+
+interface Token { run: MTextRun; text: string; w: number; space: boolean }
+
+const richLines = (e: TextEntity): CadEntity[] => {
+  const { width, just = 'TL', spacing = 1 } = e.mtext!;
+  const h = e.height;
+  // Words (and stacked fractions) with their style, wrapped to the frame width.
+  const lines: Token[][] = [];
+  for (const para of parseMText(e.value, h)) {
+    const tokens: Token[] = [];
+    for (const run of para) {
+      if (run.stack) { tokens.push({ run, text: '', w: runWidth(run, h), space: false }); continue; }
+      const parts = run.text.split(/( +)/);
+      for (const p of parts) {
+        if (!p) continue;
+        if (/^ +$/.test(p)) { const last = tokens.at(-1); if (last) last.space = true; continue; }
+        tokens.push({ run, text: p, w: runWidth({ ...run, text: p }, h), space: false });
+      }
+    }
+    let line: Token[] = [], lw = 0;
+    for (const t of tokens) {
+      const gap = line.length && line.at(-1)!.space ? runWidth({ ...line.at(-1)!.run, text: ' ' }, h) : 0;
+      if (width > 0 && line.length && lw + gap + t.w > width) { lines.push(line); line = []; lw = 0; }
+      lw += (line.length && line.at(-1)!.space ? gap : 0) + t.w;
+      line.push(t);
+    }
+    lines.push(line);
+  }
+  const lineH = (l: Token[]) => h * Math.max(1, ...l.map((t) => t.run.scale));
+  const pitch = (l: Token[]) => lineH(l) * 1.6667 * spacing;
+  const total = lines.reduce((a, l, i) => a + (i ? pitch(l) : 0), 0) + lineH(lines[0] ?? []);
+  let y = just[0] === 'T' ? -lineH(lines[0] ?? []) : just[0] === 'M' ? total / 2 - lineH(lines[0] ?? []) : total - lineH(lines[0] ?? []);
+  const c = Math.cos(e.rotation), s = Math.sin(e.rotation);
+  const at = (x: number, yy: number): Vec2 => ({ x: e.position.x + c * x - s * yy, y: e.position.y + s * x + c * yy });
+  const { mtext: _m, attdef: _a, ...base } = e;
+  const { type: _t, position: _p, height: _h, rotation: _r, value: _v, style: _s, anno: _n, bold: _b, italic: _i, font: _f, ...common } = base;
+  const out: CadEntity[] = [];
+  const text = (run: MTextRun, value: string, x: number, yy: number, ht: number) => out.push({
+    ...base, value, height: ht, position: at(x, yy),
+    ...(run.color && { color: run.color }), ...(run.bold && { bold: true }), ...(run.italic && { italic: true }), ...(run.font && { font: run.font }),
+  });
+  const line = (run: MTextRun, x0: number, y0: number, x1: number, y1: number) =>
+    out.push({ ...common, ...(run.color && { color: run.color }), type: 'LINE', start: at(x0, y0), end: at(x1, y1) });
+  lines.forEach((l, li) => {
+    if (li) y -= pitch(l);
+    const lw = l.reduce((a, t, i) => a + t.w + (i < l.length - 1 && t.space ? runWidth({ ...t.run, text: ' ' }, h) : 0), 0);
+    let x = just[1] === 'L' ? 0 : just[1] === 'C' ? width / 2 - lw / 2 : width - lw;
+    // Merge neighbouring words of one style into one TEXT.
+    for (let i = 0; i < l.length;) {
+      const t = l[i]!;
+      const hs = h * t.run.scale;
+      if (t.run.stack) {
+        const { top, bottom, kind } = t.run.stack;
+        const sh = hs * 0.45, sw = t.w;
+        const tw = textAdvance(top, sh), bw = textAdvance(bottom, sh);
+        if (kind === '#') {
+          text(t.run, top, x, y + hs * 0.5, sh);
+          line(t.run, x + tw + sh * 0.1, y - hs * 0.05, x + tw + sh * 0.6, y + hs);
+          text(t.run, bottom, x + tw + sh * 0.6, y, sh);
+        } else {
+          text(t.run, top, x + (sw - tw) / 2, y + hs * 0.6, sh);
+          text(t.run, bottom, x + (sw - bw) / 2, y - hs * 0.05, sh);
+          if (kind === '/') line(t.run, x, y + hs * 0.5, x + sw, y + hs * 0.5);
+        }
+        x += sw + (t.space ? runWidth({ ...t.run, text: ' ' }, h) : 0);
+        i++;
+        continue;
+      }
+      const same = (k: number) => k < l.length && !l[k]!.run.stack && l[k]!.run === t.run;
+      const space = runWidth({ ...t.run, text: ' ' }, h);
+      let j = i, value = '', w = 0;
+      while (same(j)) {
+        const tok = l[j]!;
+        value += tok.text; w += tok.w;
+        if (tok.space && same(j + 1)) { value += ' '; w += space; }
+        j++;
+      }
+      text(t.run, value, x, y, hs);
+      if (t.run.underline) line(t.run, x, y - hs * 0.2, x + w, y - hs * 0.2);
+      if (t.run.overline) line(t.run, x, y + hs * 1.25, x + w, y + hs * 1.25);
+      x += w + (l[j - 1]!.space && j < l.length ? space : 0);
+      i = j;
+    }
+  });
+  return out.filter((x) => x.type !== 'TEXT' || x.value.trim());
 };
 
 /** Every drawable leaf of an entity (block references and multiline text expanded, nested ones too). */
@@ -289,6 +385,7 @@ export const transformEntity = <T extends CadEntity>(e: T, m: Affine2): T => {
       out.constantWidth *= s;
       // Moving a viewport moves the window, not the model behind it; scaling it scales the view with it.
       if (out.vport && Math.abs(s - 1) > 1e-12) out.vport = { ...out.vport, scale: out.vport.scale * s };
+      if (out.image) out.image = { ...out.image, origin: apply(m, out.image.origin), u: applyDir(m, out.image.u), v: applyDir(m, out.image.v) };
       break;
     case 'ELLIPSE': {
       out.center = apply(m, out.center);

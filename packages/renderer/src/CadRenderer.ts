@@ -1,5 +1,5 @@
 import {
-  entityBBox, leafEntities, mat4FromAffine2, patternUnit, solidMesh, worldToUcs, ucsToWorld,
+  annoScale, annoVisible, entityBBox, setTextMeasure, imageData, sameScale, imageFrameMode, isImage, leafEntities, mat4FromAffine2, patternUnit, solidMesh, worldToUcs, ucsToWorld,
   type Affine2, type BBox, type CadDocument, type CadEntity, type DocOp, type Handle, type SolidEntity, type SolidShape,
   type Ucs, type Vec2, type Vec3, type VisualStyleName,
 } from '@opencad/cad-core';
@@ -7,9 +7,10 @@ import * as THREE from 'three';
 import { colorRgb, effectiveColor, isAci7 } from './colors';
 import { LT_SCREEN_DASH, patternUniforms } from './linetypes';
 import { FILL_F32, FILL_U8, FillBuilder, fillEntity, hasFill } from './fill';
+import { imageGeometry, ImageTextures } from './images';
 import { FILL_FRAGMENT, FILL_VERTEX, LINE_FRAGMENT, LINE_VERTEX, TEXT_FRAGMENT, TEXT_VERTEX } from './shaders';
 import { entityZRange, F32_STRIDE, hatchOutline, SegmentBuilder, tessellateEntity, U8_STRIDE } from './tessellate';
-import { GLYPH_CELL_EM, GlyphAtlas, TEXT_F32, TEXT_U8, TextBuilder } from './text';
+import { decodeText, GLYPH_CELL_EM, GlyphAtlas, TEXT_F32, TEXT_U8, TextBuilder } from './text';
 import type { View3 } from './view3';
 
 /**
@@ -54,7 +55,7 @@ export interface LayoutFrame {
   sheet: Rect;
   shadow: Rect;
   /** `frozen`: layers frozen in this viewport only (VPLAYER); `outline`: a non-rectangular viewport's edge in screen pixels. */
-  viewports: { clip: Rect; view: View3; frozen?: string[]; outline?: { x: number; y: number }[] }[];
+  viewports: { clip: Rect; view: View3; frozen?: string[]; outline?: { x: number; y: number }[]; /** Annotation scale (model units per paper unit = 1 / viewport scale). */ annoScale?: number }[];
   /** Pass that shows selection, hover and move previews: the sheet, or a viewport index. */
   active: 'paper' | number;
 }
@@ -106,11 +107,12 @@ interface Chunk {
   lines: THREE.Mesh | null;
   text: THREE.Mesh | null;
   fill: THREE.Mesh | null;
+  images: THREE.Mesh[];
 }
 
 const BUILD_BUDGET_MS = 10;
 const TARGET_PER_CHUNK = 1500;
-const ORDER = { grid: 0, halo: 1, hover: 2, faces: 3, fill: 3.2, lines: 4, text: 5, ghost: 6 };
+const ORDER = { grid: 0, halo: 1, hover: 2, faces: 3, image: 3.1, fill: 3.2, lines: 4, text: 5, ghost: 6 };
 
 const quadIndex = () => new THREE.BufferAttribute(new Uint16Array([0, 2, 1, 1, 2, 3]), 1);
 const lineQuad = () => new THREE.BufferAttribute(new Float32Array([0, -1, 0, 0, 1, 0, 1, -1, 0, 1, 1, 0]), 3);
@@ -180,7 +182,9 @@ export class CadRenderer {
    * Model space as seen by viewports that freeze layers (VPLAYER): extra chunk
    * sets ("model#<layers>") that skip those layers, kept in step with edits.
    */
-  private variants = new Map<string, { exclude: Set<string>; chunkOf: Map<Handle, Chunk> }>();
+  private variants = new Map<string, { exclude: Set<string>; anno?: number; chunkOf: Map<Handle, Chunk> }>();
+  /** Annotative objects in the drawing (viewports at other scales need their own chunk sets only when there are some). */
+  private annoHandles = new Set<Handle>();
   private infinite = new Set<Handle>();
   private solids = new Map<Handle, THREE.Mesh>();
   private solidZ = new Map<Handle, [number, number]>();
@@ -192,6 +196,7 @@ export class CadRenderer {
   private builder = new SegmentBuilder();
   private fillBuilder = new FillBuilder();
   private fillMat: THREE.RawShaderMaterial;
+  private imageTex = new ImageTextures();
   private atlas: GlyphAtlas;
   private atlasTex: THREE.CanvasTexture;
   private atlasVersion = -1;
@@ -229,6 +234,8 @@ export class CadRenderer {
     this.gl.setClearColor(0x000000, 0);
     this.atlas = new GlyphAtlas();
     this.textBuilder = new TextBuilder(this.atlas);
+    // Multiline text lays its runs out with this font's real advances.
+    setTextMeasure((s) => this.atlas.measure(decodeText(s)) / this.atlas.capRatio);
     this.atlasTex = new THREE.CanvasTexture(this.atlas.canvas);
     this.atlasTex.minFilter = THREE.LinearMipmapLinearFilter;
     this.atlasTex.anisotropy = 4;
@@ -263,6 +270,7 @@ export class CadRenderer {
       glslVersion: THREE.GLSL3, vertexShader: FILL_VERTEX, fragmentShader: FILL_FRAGMENT, transparent: true, depthWrite: false, side: THREE.DoubleSide,
       uniforms: { uInvert7: this.shared.uInvert7!, uUseAlpha: this.shared.uUseAlpha!, uAlpha: { value: 1 } },
     });
+    this.imageTex.onLoad = () => this.onNeedFrame();
     this.hemi.position.set(0, 0, 1); // CAD world is Z-up (three defaults to Y-up)
     this.scene.add(this.hemi, this.sun, this.sun.target);
   }
@@ -304,6 +312,7 @@ export class CadRenderer {
   private place(e: CadEntity): void {
     if (e.type === 'RAY' || e.type === 'XLINE') { if ((e.space ?? 'model') === 'model') { this.infinite.add(e.handle); this.inf.key = ''; } return; }
     const space = e.space ?? 'model';
+    if (e.anno) this.annoHandles.add(e.handle);
     this.entityChunk.set(e.handle, this.placeIn(space, e));
     if (space === 'model' && e.type !== '3DSOLID') for (const [k, v] of this.variants) v.chunkOf.set(e.handle, this.placeIn(k, e));
     if (e.type === '3DSOLID') this.dirtySolids.add(e.handle);
@@ -317,7 +326,7 @@ export class CadRenderer {
       const [ix, iy] = key.slice(key.lastIndexOf('|') + 1).split(',').map(Number) as [number, number];
       c = {
         key, space, origin: v3((ix + 0.5) * this.cellSize, (iy + 0.5) * this.cellSize, 0), handles: new Set(), dirty: true, urgent: true,
-        lod: 1, segs: 0, box: { minX: Infinity, minY: Infinity, minZ: 0, maxX: -Infinity, maxY: -Infinity, maxZ: 0 }, lines: null, text: null, fill: null,
+        lod: 1, segs: 0, box: { minX: Infinity, minY: Infinity, minZ: 0, maxX: -Infinity, maxY: -Infinity, maxZ: 0 }, lines: null, text: null, fill: null, images: [],
       };
       this.chunks.set(key, c);
     }
@@ -327,11 +336,12 @@ export class CadRenderer {
   }
 
   /** The chunk set a viewport draws from: plain model space, or a variant without its frozen layers. */
-  private variantSpace(frozen: string[] | undefined): string {
-    if (!frozen?.length) return 'model';
-    const key = `model#${[...frozen].sort().join('\u0001')}`;
+  private variantSpace(frozen: string[] | undefined, anno?: number): string {
+    const k = anno !== undefined && this.annoHandles.size && !sameScale(anno, annoScale(this.doc!)) ? anno : undefined;
+    if (!frozen?.length && k === undefined) return 'model';
+    const key = `model#${[...(frozen ?? [])].sort().join('\u0001')}${k !== undefined ? `@${k}` : ''}`;
     if (!this.variants.has(key)) {
-      const v = { exclude: new Set(frozen), chunkOf: new Map<Handle, Chunk>() };
+      const v = { exclude: new Set(frozen), ...(k !== undefined && { anno: k }), chunkOf: new Map<Handle, Chunk>() };
       this.variants.set(key, v);
       for (const e of this.doc!.entities.values()) {
         if ((e.space ?? 'model') === 'model' && e.type !== 'RAY' && e.type !== 'XLINE' && e.type !== '3DSOLID') v.chunkOf.set(e.handle, this.placeIn(key, e));
@@ -350,6 +360,7 @@ export class CadRenderer {
   }
 
   private unplace(h: Handle): void {
+    this.annoHandles.delete(h);
     if (this.infinite.delete(h)) { this.inf.key = ''; return; }
     const c = this.entityChunk.get(h);
     if (c) { c.handles.delete(h); c.dirty = c.urgent = true; this.entityChunk.delete(h); }
@@ -371,7 +382,7 @@ export class CadRenderer {
         case 'entity.modify': this.unplace(op.before.handle); this.place(op.after); touched.add(op.after.handle); break;
         case 'layer.create': case 'layer.modify': case 'layer.delete': all = true; break;
         case 'sysvar.set':
-          if (op.name === 'ISOLINES' || op.name === 'ATTMODE') all = true;
+          if (op.name === 'ISOLINES' || op.name === 'ATTMODE' || op.name === 'IMAGEFRAME' || op.name.startsWith('_IMG_') || op.name === 'CANNOSCALE' || op.name === 'ANNOALLVISIBLE' || op.name === 'INSUNITS') all = true;
           if (op.name === 'UCSORG' || op.name === 'UCSANG' || op.name === 'GRIDMODE') this.grid.key = '';
           break;
       }
@@ -400,8 +411,9 @@ export class CadRenderer {
   }
 
   private disposeChunk(c: Chunk): void {
-    for (const m of [c.lines, c.text, c.fill]) if (m) { this.scene.remove(m); m.geometry.dispose(); }
+    for (const m of [c.lines, c.text, c.fill, ...c.images]) if (m) { this.scene.remove(m); m.geometry.dispose(); }
     c.lines = c.text = c.fill = null;
+    c.images = [];
   }
 
   private rechunkAll(): void {
@@ -512,11 +524,22 @@ export class CadRenderer {
     fb.reset(c.origin.x, c.origin.y);
     const ctx = { layers: doc.layers, lod, isolines: (doc.sysvars.ISOLINES as number) ?? 4, unit: patternUnit(doc.sysvars.INSUNITS) };
     const box = { minX: Infinity, minY: Infinity, minZ: 0, maxX: -Infinity, maxY: -Infinity, maxZ: 0 };
-    const exclude = this.variants.get(c.space)?.exclude;
+    const variant = this.variants.get(c.space);
+    const exclude = variant?.exclude;
+    // Model space shows annotative objects at the current annotation scale; a viewport variant at its own.
+    const modelish = c.space === 'model' || c.space.startsWith('model#');
+    const annoK = variant?.anno ?? annoScale(doc);
+    const frames = imageFrameMode(doc) !== 0;
+    const images: [THREE.BufferGeometry, THREE.Material][] = [];
     for (const h of c.handles) {
-      const e = doc.entities.get(h);
+      let e = doc.entities.get(h);
       if (!e) continue;
-      const bb = doc.index.bboxOf(h);
+      let bb = doc.index.bboxOf(h);
+      if (e.anno && modelish) {
+        const r = annoVisible(doc, e, annoK);
+        if (!r) continue;
+        if (r !== e) { e = r; bb = entityBBox(r); }
+      }
       if (bb) {
         box.minX = Math.min(box.minX, bb.minX); box.minY = Math.min(box.minY, bb.minY);
         box.maxX = Math.max(box.maxX, bb.maxX); box.maxY = Math.max(box.maxY, bb.maxY);
@@ -531,12 +554,19 @@ export class CadRenderer {
       // Block references draw their contents (nested ones too); each piece obeys its own layer.
       for (const leaf of leafEntities(e)) {
         if (leaf !== e && (!this.isVisible(leaf) || exclude?.has(leaf.layer))) continue;
+        if (isImage(leaf)) {
+          const data = imageData(doc, leaf.image.id);
+          const g = data && imageGeometry(leaf, c.origin.x, c.origin.y);
+          if (g) images.push([g, this.imageTex.material(leaf.image.id, data.data, leaf.image.fade)]);
+          if (!frames && data) continue;
+        }
         tessellateEntity(leaf, b, ctx);
         if (hasFill(leaf)) fillEntity(fb, leaf, doc.layers, lod);
         if (leaf.type === 'TEXT' && leaf.height / lod >= 2) tb.add(leaf, doc.layers);
       }
     }
     this.disposeChunk(c);
+    c.images = images.map(([g, m]) => this.addMesh(g, m, ORDER.image));
     if (fb.count) c.fill = this.addMesh(fillGeometry(fb.finish()), this.fillMat, ORDER.fill);
     if (b.count) c.lines = this.addMesh(lineGeometry(b.finish()), this.lineMat, ORDER.lines);
     if (tb.count) c.text = this.addMesh(textGeometry(tb.finish()), this.textMat, ORDER.text);
@@ -841,7 +871,7 @@ export class CadRenderer {
     const q = lodView.q;
     const key = `${lodView.target.x},${lodView.target.y},${lodView.target.z},${q.x},${q.y},${q.z},${q.w},${lodView.scale},${lodView.width},${lodView.height},${lodView.perspective}`;
     if (key !== this.viewKey) { this.viewKey = key; this.viewChangedAt = t0; this.lodCheckPending = true; }
-    const vpSpaces = L ? L.viewports.map((vp) => this.variantSpace(vp.frozen)) : [];
+    const vpSpaces = L ? L.viewports.map((vp) => this.variantSpace(vp.frozen, vp.annoScale)) : [];
     this.pruneVariants(new Set(vpSpaces));
     const variantViews = new Map<string, View3>();
     vpSpaces.forEach((k, i) => { if (k !== 'model' && !variantViews.has(k)) variantViews.set(k, L!.viewports[i]!.view); });
@@ -939,7 +969,7 @@ export class CadRenderer {
     const t = view.target;
     for (const c of this.chunks.values()) {
       const on = c.space === space && this.chunkOnScreen(c, view);
-      for (const m of [c.lines, c.text, c.fill]) {
+      for (const m of [c.lines, c.text, c.fill, ...c.images]) {
         if (!m) continue;
         m.visible = on;
         if (on) this.place3(m, c.origin, t);

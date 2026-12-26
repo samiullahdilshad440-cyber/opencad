@@ -98,21 +98,23 @@ export class CadDocument {
    */
   static readonly commitHooks: ((doc: CadDocument, touched: ReadonlySet<Handle>) => void)[] = [];
   private touched = new Set<Handle>();
+  /** Drawing variables set in the current undo step (CANNOSCALE resizes annotative objects at commit). */
+  readonly changedVars = new Set<string>();
   private committing = false;
 
   constructor() {
     this.undo = new UndoStack((op) => this.applyOp(op));
     this.undo.hooks = {
-      begin: () => this.touched.clear(),
+      begin: () => { this.touched.clear(); this.changedVars.clear(); },
       commit: () => {
-        if (this.committing || !this.touched.size) return;
+        if (this.committing || (!this.touched.size && !this.changedVars.size)) return;
         const t = this.touched;
         this.touched = new Set();
         this.committing = true;
         try {
           // Later hooks also see what earlier hooks changed (constraints move geometry, then dimensions follow).
           for (const h of CadDocument.commitHooks) { h(this, t); for (const x of this.touched) t.add(x); this.touched.clear(); }
-        } finally { this.committing = false; this.touched.clear(); }
+        } finally { this.committing = false; this.touched.clear(); this.changedVars.clear(); }
       },
     };
     this.layers.set('0', defaultLayer('0'));
@@ -201,6 +203,7 @@ export class CadDocument {
     this.undo.record(op, label);
     if (op.op === 'entity.modify') this.touched.add(op.after.handle);
     else if (op.op === 'entity.delete') this.touched.add(op.entity.handle);
+    else if (op.op === 'sysvar.set') this.changedVars.add(op.name);
   }
 
   // ─── Handles ─────────────────────────────────────────────────────────────

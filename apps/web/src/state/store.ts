@@ -1,5 +1,5 @@
 import {
-  ALL_COMMANDS, CadDocument, currentTab, expandGroups, CommandEngine, type CommandDefinition, type CommandHost, type DocumentSnapshot, type EngineState, type Handle,
+  ALL_COMMANDS, CadDocument, setPendingImage, currentTab, expandGroups, CommandEngine, type CommandDefinition, type CommandHost, type DocumentSnapshot, type EngineState, type Handle,
   type VisualStyleName,
 } from '@opencad/cad-core';
 import { create } from 'zustand';
@@ -36,6 +36,7 @@ export interface UiState {
   layout: LayoutName;
   showLayers: boolean;
   showProperties: boolean;
+  showToolPalettes: boolean;
   historyExpanded: boolean;
   appMenuOpen: boolean;
   /** Current viewport's visual style (VSCURRENT) and view facts reported by the ViewController. */
@@ -65,10 +66,19 @@ export const host: CommandHost = {
     if (name === 'layers') useUi.getState().set('showLayers', true);
     else if (name === 'plot') openPlotDialog();
     else if (name === 'properties') useUi.getState().set('showProperties', true);
+    else if (name === 'toolpalettes') useUi.getState().set('showToolPalettes', true);
     else useUi.getState().set('settingsPanel', name);
   },
   editAttributes(h) { useUi.getState().set('attribEdit', h); },
   editText(h) { useUi.getState().set('textEdit', h); },
+  pickImage() {
+    void import('../cloud/localFiles').then(({ attachImage, pickFile }) => pickFile('image/png,image/jpeg,image/gif,image/webp,image/bmp').then(async (f) => {
+      const img = f && await attachImage(f);
+      if (!img) return;
+      setPendingImage(img);
+      runCommand('IMAGEATTACH');
+    }));
+  },
   attachFile(reload) { void import('../cloud/localFiles').then(({ attachDrawing, pickFile }) => pickFile('.ocad,.dxf,application/json').then((f) => f && attachDrawing(f, reload))); },
 };
 
@@ -77,6 +87,8 @@ let openPlotDialog: () => void = () => {};
 export const setPlotDialogOpener = (fn: () => void) => { openPlotDialog = fn; };
 
 const PROPERTIES_COMMAND = { name: 'PROPERTIES', noUndo: true, *run() { host.openPanel?.('properties'); } };
+const TOOLPALETTES_COMMAND = { name: 'TOOLPALETTES', noUndo: true, *run() { host.openPanel?.('toolpalettes'); } };
+const TOOLPALETTESCLOSE_COMMAND = { name: 'TOOLPALETTESCLOSE', noUndo: true, *run() { useUi.getState().set('showToolPalettes', false); } };
 /** Viewport chrome toggles (View tab → Viewport Tools). */
 const toggleCommand = (name: string, key: 'showViewCube' | 'showNavBar', label: string) => ({
   name, noUndo: true,
@@ -111,7 +123,7 @@ const createEngine = (doc: CadDocument) => {
       if (!opts.dash) { host.openPanel?.('layers'); return; }
       yield* builtinLayer.run(ctx, opts);
     },
-  }, PROPERTIES_COMMAND, toggleCommand('NAVVCUBE', 'showViewCube', 'ViewCube'), toggleCommand('NAVBAR', 'showNavBar', 'Navigation bar'));
+  }, PROPERTIES_COMMAND, TOOLPALETTES_COMMAND, TOOLPALETTESCLOSE_COMMAND, toggleCommand('NAVVCUBE', 'showViewCube', 'ViewCube'), toggleCommand('NAVBAR', 'showNavBar', 'Navigation bar'));
   if (uiCommands.length) engine.register(...uiCommands);
   return engine;
 };
@@ -175,6 +187,7 @@ export const useUi = create<UiState>((set, get) => ({
   ribbonTab: 'Home',
   showLayers: false,
   showProperties: true,
+  showToolPalettes: false,
   historyExpanded: false,
   appMenuOpen: false,
   visualStyle: '2dwireframe',

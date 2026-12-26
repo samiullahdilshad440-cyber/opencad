@@ -1,3 +1,4 @@
+import { annotativeText, dimScale } from '../entities/annoscale';
 import { ellipsePoint, entityBBox, entityLength, hatchRings } from '../entities/geometry';
 import { hatchArea } from '../entities/hatch';
 import type { CadEntity, Handle } from '../entities/types';
@@ -25,7 +26,7 @@ const num = (ctx: CommandContext, k: string, d: number) => {
   return typeof v === 'number' && Number.isFinite(v) ? v : d;
 };
 const sizes = (ctx: CommandContext) => {
-  const k = num(ctx, 'DIMSCALE', 1) || 1;
+  const k = dimScale(ctx.doc);
   return {
     txt: num(ctx, 'DIMTXT', 2.5) * k, asz: num(ctx, 'DIMASZ', 2.5) * k, tsz: num(ctx, 'DIMTSZ', 0) * k,
     exo: num(ctx, 'DIMEXO', 0.625) * k, exe: num(ctx, 'DIMEXE', 1.25) * k, gap: num(ctx, 'DIMGAP', 0.625) * k,
@@ -489,8 +490,10 @@ const MTEXT: CommandDefinition = {
     if (t.kind !== 'string') return;
     const value = t.value.replace(/\\P/g, '\n').replace(/\r\n?/g, '\n').replace(/\s+$/, '');
     if (!value.trim()) return;
-    // One MTEXT object: the frame's top-left corner, wrapped to the frame width.
-    ctx.doc.addEntity({ type: 'TEXT', position: a.point, height, rotation, value, style: 'Standard', mtext: { width, ...(just !== 'TL' && { just }) } });
+    // One MTEXT object: the frame's top-left corner, wrapped to the frame width (an annotative style sizes it for paper).
+    const ann = annotativeText(ctx.doc, height);
+    const f = ann.height / height;
+    ctx.doc.addEntity({ type: 'TEXT', position: a.point, height: ann.height, rotation, value, style: 'Standard', mtext: { width: width * (ann.anno ? f : 1), ...(just !== 'TL' && { just }) }, ...(ann.anno && { anno: ann.anno }) });
   },
 };
 

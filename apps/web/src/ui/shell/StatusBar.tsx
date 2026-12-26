@@ -1,6 +1,6 @@
 import { memo, useEffect, useRef } from 'react';
 import {
-  activeViewport, currentTab, isViewport, layoutList, scaleLabel, standardScales, switchLayout, unitsLabel, type ViewportEntity,
+  activeViewport, annoScale, ANNO_SCALES, currentTab, scaleName, isViewport, layoutList, scaleLabel, standardScales, switchLayout, unitsLabel, type ViewportEntity,
 } from '@opencad/cad-core';
 import { useUi, type Toggles } from '../../state/store';
 import { view } from '../../cad/viewRef';
@@ -96,6 +96,30 @@ const SpaceControls = memo(function SpaceControls() {
   );
 });
 
+/** Annotation scale (CANNOSCALE) and "show all annotative objects" (ANNOALLVISIBLE). */
+const AnnoScale = memo(function AnnoScale() {
+  const cur = useUi((s) => (void s.docVersion, scaleName(s.doc, annoScale(s.doc))));
+  const all = useUi((s) => (void s.docVersion, s.doc.sysvars.ANNOALLVISIBLE !== 0));
+  const run = (...inputs: string[]) => {
+    const { engine } = useUi.getState();
+    if (engine.isActive) engine.cancel();
+    for (const i of inputs) engine.submitText(i);
+  };
+  return (
+    <>
+      <button title={all ? 'Annotation visibility: showing all annotative objects (click to show only the current scale)' : 'Annotation visibility: current scale only (click to show all)'}
+        aria-pressed={all} onClick={() => run('ANNOALLVISIBLE', all ? '0' : '1')}
+        className={`px-1 h-[20px] rounded-sm text-[11px] font-semibold ${all ? 'text-ink' : 'text-ink-dim'} hover:bg-chrome-600`}>A</button>
+      <select aria-label="Annotation scale" title="Annotation scale (CANNOSCALE)" value={cur}
+        className="bg-transparent text-ink-dim text-[11px] outline-none hover:text-ink max-w-[80px]"
+        onChange={(e) => run('CANNOSCALE', e.target.value)}>
+        {!ANNO_SCALES.includes(cur) && <option value={cur} className="bg-chrome-800">{cur}</option>}
+        {ANNO_SCALES.map((l) => <option key={l} value={l} className="bg-chrome-800">{l}</option>)}
+      </select>
+    </>
+  );
+});
+
 export const StatusBar = memo(function StatusBar() {
   const coordsRef = useRef<HTMLSpanElement>(null);
   const set = useUi((s) => s.set);
@@ -113,7 +137,7 @@ export const StatusBar = memo(function StatusBar() {
       <div className="flex items-center gap-0.5">{TOGGLES.map((t) => <Toggle key={t.key} t={t} />)}</div>
       <div className="flex-1" />
       {selection > 0 && <span className="text-ink-dim text-[11px]">{selection} selected</span>}
-      <span className="text-ink-dim text-[11px] px-1" title="Annotation scale">1:1</span>
+      <AnnoScale />
       <span className="text-ink-dim text-[11px] px-1" title="Units (UNITS)">{units}</span>
       <select aria-label="Workspace switching" value={workspace} className="bg-transparent text-ink-dim text-[11px] outline-none hover:text-ink"
         onChange={(e) => { set('workspace', e.target.value as never); set('ribbonTab', 'Home'); }}>

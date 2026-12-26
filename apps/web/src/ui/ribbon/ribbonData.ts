@@ -69,7 +69,7 @@ const DRAFTING: RibbonTab[] = [
   { name: 'Home', panels: [DRAW_2D, MODIFY, ANNOTATION, { title: 'Layers', custom: 'layers' }, LAYER_TOOLS, BLOCK, { title: 'Properties', custom: 'properties' }, UTIL, CLIP, { title: 'View', custom: 'view' }] },
   { name: 'Insert', panels: [
     { title: 'Block', tools: [T('INSERT', 'Insert', 'insert', 'large'), T('BLOCK', 'Create Block', 'block', 'large'), T('BEDIT', 'Block Editor', 'bedit', 'small')] },
-    { title: 'Reference', tools: [T('XREF', 'Attach', 'import', 'large'), T('XREF', 'Clip', 'boundary', 'small')] },
+    { title: 'Reference', tools: [T('XREF', 'Attach', 'import', 'large'), T('IMAGEATTACH', 'Attach Image', 'import', 'large', 'IAT'), T('IMAGECLIP', 'Clip Image', 'boundary', 'small', 'ICL'), T('IMAGEADJUST', 'Fade', 'boundary', 'small', 'IAD'), T('IMAGEFRAME', 'Frames', 'boundary', 'small')] },
     { title: 'Import', tools: [T('DXFIN', 'Import DXF', 'import', 'large'), T('OPEN', 'PDF Import', 'import', 'small')] },
   ] },
   { name: 'Annotate', panels: [
@@ -79,6 +79,23 @@ const DRAFTING: RibbonTab[] = [
     { title: 'Leaders', tools: [T('MLEADER', 'Multileader', 'leader', 'large'), T('QLEADER', 'Quick Leader', 'leader', 'small')] },
     { title: 'Tables', tools: [T('TABLE', 'Table', 'table', 'large')] },
   ] },
+  { name: 'Parametric', panels: [
+    { title: 'Geometric', tools: [
+      T('GEOMCONSTRAINT', 'Geometric', 'dimaligned', 'large', 'GCON'),
+      T('GCCOINCIDENT', 'Coincident', 'point', 'small'), T('GCCOLLINEAR', 'Collinear', 'line', 'small'), T('GCCONCENTRIC', 'Concentric', 'circle', 'small'),
+      T('GCFIX', 'Fix', 'point', 'small'), T('GCPARALLEL', 'Parallel', 'line', 'small'), T('GCPERPENDICULAR', 'Perpendicular', 'line', 'small'),
+      T('GCHORIZONTAL', 'Horizontal', 'line', 'small'), T('GCVERTICAL', 'Vertical', 'line', 'small'), T('GCTANGENT', 'Tangent', 'circle', 'small'),
+      T('GCSYMMETRIC', 'Symmetric', 'mirror', 'small'), T('GCEQUAL', 'Equal', 'line', 'small'),
+    ] },
+    { title: 'Dimensional', tools: [
+      T('DCLINEAR', 'Linear', 'dimlinear', 'large'), T('DCALIGNED', 'Aligned', 'dimaligned', 'small'), T('DCHORIZONTAL', 'Horizontal', 'dimlinear', 'small'),
+      T('DCVERTICAL', 'Vertical', 'dimlinear', 'small'), T('DCANGULAR', 'Angular', 'dimaligned', 'small'), T('DCRADIUS', 'Radius', 'dimradius', 'small'),
+      T('DCDIAMETER', 'Diameter', 'dimradius', 'small'),
+    ] },
+    { title: 'Manage', tools: [
+      T('PARAMETERS', 'Parameters Manager', 'table', 'large', 'PAR'), T('DELCONSTRAINT', 'Delete Constraints', 'erase', 'small'), T('CONSTRAINTBAR', 'Show Constraints', 'table', 'small', 'CBAR'),
+    ] },
+  ] },
   { name: 'View', panels: [
     VIEW_NAV,
     { title: 'Viewport Tools', tools: [T('UCSICON', 'UCS Icon', 'ucs', 'large'), T('NAVVCUBE', 'View Cube', 'viewcube', 'small'), T('NAVBAR', 'Navigation Bar', 'orbit', 'small')] },
@@ -86,7 +103,8 @@ const DRAFTING: RibbonTab[] = [
     { title: 'Palettes', tools: [T('PROPERTIES', 'Properties', 'props', 'large'), T('LAYER', 'Layer Properties', 'layers', 'large')] },
   ] },
   { name: 'Manage', panels: [
-    { title: 'Customization', tools: [T('ALIASEDIT', 'Edit Aliases', 'text', 'large'), T('OPTIONS', 'Options', 'settings', 'small')] },
+    { title: 'Action Recorder', tools: [T('ACTRECORD', 'Record', 'star', 'large'), T('ACTSTOP', 'Stop', 'close', 'small'), T('ACTPLAY', 'Play', 'walk', 'small'), T('ACTMANAGER', 'Manage Macros', 'settings', 'small')] },
+    { title: 'Customization', tools: [T('TOOLPALETTES', 'Tool Palettes', 'table', 'large', 'TP'), T('ALIASEDIT', 'Edit Aliases', 'text', 'small'), T('OPTIONS', 'Options', 'settings', 'small')] },
     { title: 'Cleanup', tools: [T('PURGE', 'Purge', 'cleanup', 'large'), T('AUDIT', 'Audit', 'check', 'small'), T('OVERKILL', 'Delete Duplicates', 'cleanup', 'small')] },
     { title: 'Drawing', tools: [T('UNITS', 'Units', 'settings', 'small'), T('LIMITS', 'Limits', 'rectangle', 'small'), T('STATUS', 'Status', 'check', 'small')] },
   ] },

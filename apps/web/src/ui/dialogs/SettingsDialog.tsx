@@ -163,14 +163,16 @@ const LineweightPage = ({ doc }: { doc: CadDocument }) => {
 const TextStylePage = ({ doc }: { doc: CadDocument }) => (
   <div>
     <Row label="Style"><span>Standard (sans-serif)</span></Row>
-    <Row label="Default text height (TEXTSIZE)"><LengthField doc={doc} name="TEXTSIZE" min={1e-6} label="Text height" /></Row>
-    <p className="text-ink-dim mt-2 text-[12px]">TEXT and MTEXT start with this height. Only the Standard style is available.</p>
+    <Check label="Annotative (height is the paper height, scaled by the annotation scale)" checked={doc.sysvars.ANNOTEXT === 1} onChange={(v) => doc.setSysVar('ANNOTEXT', v ? 1 : 0)} />
+    <Row label={doc.sysvars.ANNOTEXT === 1 ? 'Paper text height (TEXTSIZE)' : 'Default text height (TEXTSIZE)'}><LengthField doc={doc} name="TEXTSIZE" min={1e-6} label="Text height" /></Row>
+    <p className="text-ink-dim mt-2 text-[12px]">TEXT and MTEXT start with this height. Only the Standard style is available. Annotative text takes its size from the annotation scale on the status bar (CANNOSCALE); OBJECTSCALE adds more scales.</p>
   </div>
 );
 
 const DimStylePage = ({ doc }: { doc: CadDocument }) => (
   <div>
-    <p className="text-ink-dim mb-2">Dimension style: <b className="text-ink">Standard</b>. Sizes are multiplied by the overall scale.</p>
+    <p className="text-ink-dim mb-2">Dimension style: <b className="text-ink">Standard</b>. Sizes are multiplied by the overall scale{doc.sysvars.DIMANNO === 1 ? ' — for an annotative style, the annotation scale' : ''}.</p>
+    <Check label="Annotative (sizes follow the annotation scale instead of DIMSCALE)" checked={doc.sysvars.DIMANNO === 1} onChange={(v) => doc.setSysVar('DIMANNO', v ? 1 : 0)} />
     {DIM_VARS.map((v) => (
       <Row key={v.name} label={`${v.label} (${v.name})`}>
         {v.kind === 'number'

@@ -1,5 +1,5 @@
 import {
-  colorRgb, effectiveColor, effectiveLineweight, effectiveLinetype, entityBBox, hatchRings, hatchSegments, INFINITE_EXTENT, leafEntities, linetypePattern,
+  annoScale, annoVisible, colorRgb, effectiveColor, imageData, imageFrameMode, isImage, effectiveLineweight, effectiveLinetype, entityBBox, hatchRings, hatchSegments, INFINITE_EXTENT, leafEntities, linetypePattern,
   isWidePolyline, normAngle, patternUnit, widePolylinePolygons, toPrims, transformEntity, viewportAffine, viewportModelWindow, vportBox, vportOutline, vpFrozen, DEFAULT_PAPER,
   type BBox, type CadEntity, type DocumentSnapshot, type Layer, type LayoutDef, type ViewportEntity,
 } from '@opencad/cad-core';
@@ -23,7 +23,12 @@ export type PlotItem = (
   /** Even-odd filled area (SOLID / gradient hatches; gradients plot as their first colour). */
   | ({ kind: 'fill'; cmds: PathCmd[] } & PlotStyle)
   | ({ kind: 'dot'; x: number; y: number } & PlotStyle)
-  | ({ kind: 'text'; x: number; y: number; height: number; rotation: number; value: string } & PlotStyle)
+  | ({ kind: 'text'; x: number; y: number; height: number; rotation: number; value: string; bold?: boolean; italic?: boolean } & PlotStyle)
+  /**
+   * Raster image: the picture's unit square maps to origin + u·sx + v·sy
+   * (sy = 0 is the picture's bottom edge); drawn only inside `poly`.
+   */
+  | ({ kind: 'image'; data: string; w: number; h: number; origin: { x: number; y: number }; u: { x: number; y: number }; v: { x: number; y: number }; poly: { x: number; y: number }[]; opacity: number } & PlotStyle)
 ) & { clip?: BBox & { poly?: { x: number; y: number }[] } };
 
 export interface PlotList {
@@ -135,12 +140,21 @@ const emitItems = (
   clip: { minX: number; minY: number; maxX: number; maxY: number }, items: PlotItem[], itemClip?: PlotItem['clip'],
 ): void => {
   const ltscale = Number(snap.sysvars.LTSCALE) || 1;
+  const frames = imageFrameMode(snap) === 1;
   for (const e of ents) {
     const style: PlotStyle = {
       rgb: paperRgb(colorRgb(effectiveColor(e, layers)), styleOf(opts)),
       weight: effectiveLineweight(e, layers) / 100,
       dash: linetypePattern(effectiveLinetype(e, layers)).map((v) => v * ltscale),
     };
+    if (isImage(e)) {
+      const img = imageData(snap, e.image.id);
+      if (img) {
+        const { origin, u, v, fade } = e.image;
+        items.push({ ...(itemClip && { clip: itemClip }), kind: 'image', data: img.data, w: img.w, h: img.h, origin, u, v, poly: e.vertices.map((p) => ({ x: p.x, y: p.y })), opacity: 1 - (fade ?? 0) / 100, ...style });
+        if (!frames) continue;
+      }
+    }
     if (e.type === 'HATCH') {
       if (e.pattern === 'SOLID' || e.gradient) items.push({ ...(itemClip && { clip: itemClip }), kind: 'fill', cmds: ringsPath(hatchRings(e)), ...style, dash: [] });
       else {
@@ -156,7 +170,7 @@ const emitItems = (
     } else if (e.type === 'POINT') items.push({ ...(itemClip && { clip: itemClip }), kind: 'dot', x: e.position.x, y: e.position.y, ...style });
     else if (e.type === 'TEXT') {
       const value = decodeControlCodes(e.value);
-      if (value.trim()) items.push({ ...(itemClip && { clip: itemClip }), kind: 'text', x: e.position.x, y: e.position.y, height: e.height, rotation: e.rotation, value, ...style });
+      if (value.trim()) items.push({ ...(itemClip && { clip: itemClip }), kind: 'text', x: e.position.x, y: e.position.y, height: e.height, rotation: e.rotation, value, ...(e.bold && { bold: true }), ...(e.italic && { italic: true }), ...style });
     } else {
       const cmds = entityPath(e, clip);
       if (cmds.length) items.push({ ...(itemClip && { clip: itemClip }), kind: 'path', cmds, ...style });
@@ -195,7 +209,8 @@ const layoutPlotList = (snap: DocumentSnapshot, layout: string, opts: PlotOption
       const b = entityBBox(e);
       return b.maxX >= win.minX && b.minX <= win.maxX && b.maxY >= win.minY && b.minY <= win.maxY;
     });
-    const placed = inside.flatMap((e) => leaves(e, layers)).filter((e) => !vpFrozen(vp, e.layer)).map((e) => transformEntity(e, m));
+    // Annotative objects at this viewport's scale (or hidden: ANNOALLVISIBLE = 0).
+    const placed = inside.map((e) => annoVisible(snap, e, 1 / vp.vport.scale)).filter((e): e is CadEntity => !!e).flatMap((e) => leaves(e, layers)).filter((e) => !vpFrozen(vp, e.layer)).map((e) => transformEntity(e, m));
     emitItems(snap, placed, layers, opts, box, items, clipTo);
   }
   const paperEnts = snap.entities.filter((e) => e.space === layout && visibleLayer(layers.get(e.layer))).flatMap((e) => leaves(e, layers));
@@ -207,9 +222,11 @@ export const plotList = (snap: DocumentSnapshot, opts: PlotOptions = {}): PlotLi
   if (opts.layout && opts.layout !== 'Model') return layoutPlotList(snap, opts.layout, opts);
   const layers = plotLayers(snap);
   // Block references plot their contents; each piece obeys its own layer's visibility.
+  const k = annoScale(snap);
   const ents = snap.entities
     .filter((e) => (e.space ?? 'model') === 'model' && visibleLayer(layers.get(e.layer)))
-    .flatMap((e) => (e.type === 'INSERT' ? leafEntities(e).filter((k) => visibleLayer(layers.get(k.layer))) : [e]));
+    .map((e) => annoVisible(snap, e, k)).filter((e): e is CadEntity => !!e)
+    .flatMap((e) => leaves(e, layers));
   let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
   for (const e of ents) {
     const b = entityBBox(e);

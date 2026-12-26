@@ -95,6 +95,8 @@ export interface CommandHost {
   editText?(handle: Handle): void;
   /** XREF Attach / Reload: let the user pick a drawing file and attach it (as `reload` when given). */
   attachFile?(reload?: string): void;
+  /** IMAGEATTACH: let the user pick a picture, hand it to setPendingImage, then run IMAGEATTACH again. */
+  pickImage?(): void;
 }
 
 export interface CommandDefinition {

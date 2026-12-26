@@ -59,12 +59,20 @@ export const writeSvg = (snap: DocumentSnapshot, opts: PlotOptions & { title?: s
         }
       }
       out.push(it.kind === 'fill' ? `<path d="${d}" fill="${hex(it.rgb)}" fill-rule="evenodd" stroke="none"${clipAttr(it.clip)}/>` : `<path d="${d}" ${stroke(it)}${clipAttr(it.clip)}/>`);
+    } else if (it.kind === 'image') {
+      // Unit square → world (Y flipped): SVG's image row 0 is the picture's top edge.
+      const { origin: o, u, v } = it;
+      const m = [u.x, -u.y, -v.x, v.y, o.x + v.x, -(o.y + v.y)].map(n).join(' ');
+      const clip = `img${clips.size + 1}`;
+      clips.set(`img:${clips.size}`, `<clipPath id="${clip}"><polygon points="${it.poly.map((p) => `${n(p.x)},${n(-p.y)}`).join(' ')}"/></clipPath>`);
+      // The clip goes on a wrapper: on the <image> itself it would be read in the picture's unit square.
+      out.push(`<g${clipAttr(it.clip)}><g clip-path="url(#${clip})"><image href="${esc(it.data)}" x="0" y="0" width="1" height="1" preserveAspectRatio="none" transform="matrix(${m})"${it.opacity < 1 ? ` opacity="${n(it.opacity)}"` : ''}/></g></g>`);
     } else if (it.kind === 'dot') {
       out.push(`<circle cx="${n(it.x)}" cy="${n(-it.y)}" r="${n(Math.max(it.weight, 0.25) * upm)}" fill="${hex(it.rgb)}" stroke="none"${clipAttr(it.clip)}/>`);
     } else {
       // Cap height ≈ 0.72 em for sans fonts.
       const deg = (-it.rotation * 180) / Math.PI;
-      out.push(`<text x="0" y="0" transform="translate(${n(it.x)} ${n(-it.y)}) rotate(${n(deg)})" font-family="Helvetica, Arial, sans-serif" font-size="${n(it.height / 0.72)}" fill="${hex(it.rgb)}" stroke="none"${clipAttr(it.clip)}>${esc(it.value)}</text>`);
+      out.push(`<text x="0" y="0" transform="translate(${n(it.x)} ${n(-it.y)}) rotate(${n(deg)})" font-family="Helvetica, Arial, sans-serif" font-size="${n(it.height / 0.72)}"${it.bold ? ' font-weight="bold"' : ''}${it.italic ? ' font-style="italic"' : ''} fill="${hex(it.rgb)}" stroke="none"${clipAttr(it.clip)}>${esc(it.value)}</text>`);
     }
   }
   out.push('</g>');

@@ -59,4 +59,7 @@ export * from './commands/pro';
 export * from './commands/pro2';
 export * from './layout/layouts';
 export * from './commands/attributes';
-export { constraintList, solveConstraints, type Constraint, type ConRef } from './commands/constraints';
+export { hasFormatting, mtextPlain, parseMText, setTextMeasure, textAdvance, type MTextRun, type MTextStyle } from './entities/mtextfmt';
+export { annoRep, annoScale, annoVisible, ANNO_SCALES, parseAnnoScale, sameScale, scaleName, supportsScale } from './entities/annoscale';
+export { imageData, imageDefs, imageFrameMode, imagePoint, imageUv, imageRotation, isImage, rotateImageTo, setPendingImage, type ImageData, type ImageEntity } from './commands/images';
+export { constraintList, evalExpr, parameterValues, solveConstraints, userParams, type Constraint, type ConRef, type UserParam } from './commands/constraints';

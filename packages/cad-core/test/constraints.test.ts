@@ -104,3 +104,51 @@ describe('external references', () => {
     expect([...doc.entities.values()].filter((e) => e.type === 'INSERT')).toHaveLength(0);
   });
 });
+
+describe('more constraints and formulas', () => {
+  it('tangent line–circle and circle–circle', () => {
+    const { doc, engine, type } = session();
+    type('LINE', '0,0', '100,0', ''); type('CIRCLE', '50,30', '10'); type('CIRCLE', '90,40', '5');
+    const [l] = lines(doc);
+    const [c1, c2] = [...doc.entities.values()].filter((e) => e.type === 'CIRCLE');
+    type('GCTANGENT'); engine.submitEntity(l!.handle, { x: 10, y: 0 }); engine.submitEntity(c1!.handle, { x: 60, y: 30 });
+    expect((doc.get(c1!.handle) as { center: { y: number } }).center.y).toBeCloseTo(10);
+    type('GCTANGENT'); engine.submitEntity(c1!.handle, { x: 60, y: 10 }); engine.submitEntity(c2!.handle, { x: 95, y: 40 });
+    const a = doc.get(c1!.handle) as { center: { x: number; y: number } }, b = doc.get(c2!.handle) as { center: { x: number; y: number } };
+    expect(Math.hypot(b.center.x - a.center.x, b.center.y - a.center.y)).toBeCloseTo(15);
+  });
+
+  it('collinear and symmetric', () => {
+    const { doc, engine, type } = session();
+    type('LINE', '0,0', '10,0', ''); type('LINE', '20,3', '30,5', ''); type('LINE', '50,-10', '50,10', ''); type('POINT', '40,7', '58,2', '');
+    const [a, b, axis] = lines(doc);
+    const [p1, p2] = [...doc.entities.values()].filter((e) => e.type === 'POINT');
+    type('GCCOLLINEAR'); engine.submitEntity(a!.handle, { x: 5, y: 0 }); engine.submitEntity(b!.handle, { x: 25, y: 4 });
+    const b2 = doc.get(b!.handle) as LineEntity;
+    expect(b2.start.y).toBeCloseTo(0); expect(b2.end.y).toBeCloseTo(0);
+    type('GCSYMMETRIC'); engine.submitEntity(p1!.handle, { x: 40, y: 7 }); engine.submitEntity(p2!.handle, { x: 58, y: 2 }); engine.submitEntity(axis!.handle, { x: 50, y: 0 });
+    expect(doc.get(p2!.handle)).toMatchObject({ position: { x: 60, y: 7 } });
+  });
+
+  it('horizontal distance, angle, and formulas that follow parameters', () => {
+    const { doc, engine, type } = session();
+    type('LINE', '0,0', '50,0', ''); type('LINE', '0,0', '30,30', '');
+    const [a, b] = lines(doc);
+    type('GCFIX'); engine.submitEntity(a!.handle, { x: 0, y: 0 });
+    type('DCHORIZONTAL'); engine.submitEntity(a!.handle, { x: 0, y: 0 }); engine.submitEntity(a!.handle, { x: 50, y: 0 }); type('80');
+    expect((doc.get(a!.handle) as LineEntity).end.x).toBeCloseTo(80);
+    type('PARAMETERS', 'New', 'width', '40');
+    type('DCANGULAR'); engine.submitEntity(a!.handle, { x: 10, y: 0 }); engine.submitEntity(b!.handle, { x: 10, y: 10 }); type('width/2+10');
+    const ang = () => { const e = doc.get(b!.handle) as LineEntity; return (Math.atan2(e.end.y - e.start.y, e.end.x - e.start.x) * 180) / Math.PI; };
+    expect(Math.abs(ang())).toBeCloseTo(30);
+    expect(constraintList(doc).find((c) => c.kind === 'angular')).toMatchObject({ name: 'ang1', expr: 'width/2+10', value: 30 });
+    // Changing the user parameter re-evaluates the formula and re-solves.
+    type('PARAMETERS', 'Edit', 'width', '100');
+    expect(Math.abs(ang())).toBeCloseTo(60);
+    // d1 drives a formula too.
+    type('PARAMETERS', 'Edit', 'd1', 'width*1.5');
+    expect((doc.get(a!.handle) as LineEntity).end.x).toBeCloseTo(150);
+    type('PARAMETERS', 'Edit', 'd1', 'nope*2');
+    expect(constraintList(doc).find((c) => c.name === 'd1')!.expr).toBe('width*1.5');
+  });
+});

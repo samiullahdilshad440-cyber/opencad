@@ -22,13 +22,53 @@ I reviewed OpenCAD as a working draftsperson would use it every day: drawing, ed
 
 ## Still missing (ranked by how much a professional would miss it)
 
-1. **Annotative scaling and 3D in viewports.** Text and dimensions don't rescale per viewport (no annotation scales), and viewports show the plan view only.
-2. **Rich text formatting.** The MTEXT editor handles paragraphs, wrapping, height, width, justification and line spacing. It has no mixed fonts, bold or colour inside one object, no stacked fractions and no columns.
-3. **Full parametric solver.** The constraints below are applied one after another, not solved together as a system. There are no tangent, symmetric, smooth or collinear constraints, no linear (horizontal or vertical distance) or angular dimensional constraints, no formulas between parameters, and no constraint icons you can click.
-4. **Images and PDF underlays.** XREF works for drawings, but there is no IMAGEATTACH or PDFATTACH. Raster images need a new object type with texture drawing and file storage, which isn't built yet.
-5. **DWG files.** Only DXF goes in and out. DWG is a closed binary format with no free, licence-compatible reader or writer that runs in the browser; the honest route is a server-side converter (for example the ODA File Converter, which has its own licence terms). Save as DXF from the other program meanwhile.
-6. **Surfaces, meshes and rendering.** 3D covers solids and booleans only.
-7. **Deeper customisation.** Aliases you change are now kept, but there is no CUI editor, tool palettes or macro recorder. SCRIPT runs .scr files.
+1. **DWG files.** Only DXF goes in and out, and this won't change inside the browser. DWG is a closed binary format that changes with each release. There is no free reader or writer with a licence that fits this project and runs in a browser. The realistic route is a server-side converter, for example the ODA File Converter, which has its own licence terms. Until then, save as DXF from the other program.
+2. **Surfaces, meshes and rendering.** 3D covers solids and booleans only. There are no NURBS or procedural surfaces, no MESH objects with smoothing, and no materials, lights or RENDER.
+3. **3D views in layout viewports.** Viewports show the plan (top) view of the model. They can't hold an isometric or orbited view.
+4. **PDF underlays.** IMAGEATTACH covers raster pictures, but PDFATTACH doesn't exist. A workaround is to export the PDF page as a PNG or JPEG and attach that.
+5. **Parametric gaps.** There is no smooth (G2) constraint, no constraint icons on the drawing that you can click, and no dynamic blocks. The solver applies constraints in repeated passes until they all hold. It does not solve one system of equations, so a few over-constrained or circular set-ups settle on a compromise instead of reporting a conflict.
+6. **Text gaps.** MTEXT has no columns, numbered lists or fields.
+7. **Interface customisation.** There is no CUI editor for ribbon tabs, menus or keyboard shortcuts. Tool palettes, action macros, aliases and SCRIPT cover the everyday cases.
+
+## Annotative scaling (added after the review)
+
+- Text styles and dimension styles can be **Annotative** (STYLE / -STYLE Annotative, DIMSTYLE ANnotative, or the checkboxes in their dialogs). Annotative text is given at its paper height, for example 2.5 mm.
+- The status bar has the annotation scale list (CANNOSCALE) and an **A** button that shows objects at every scale or only at the current one (ANNOALLVISIBLE).
+- An annotative object keeps one version per scale. Each layout viewport shows the version for its own scale, so the same note reads 2.5 mm on paper in a 1:50 and a 1:100 viewport. Plots match the screen.
+- OBJECTSCALE adds or removes scales on chosen objects, and makes ordinary text and dimensions annotative. ANNOAUTOSCALE adds the new scale to annotative objects when you change scale. ANNOSTATUS lists what is set.
+
+## Rich MTEXT (added after the review)
+
+- The text editor has a formatting bar: **B**, *I*, underline, overline, colour, height, stacked fraction and symbols. Each one wraps the selected text, and a preview shows the result.
+- The codes are AutoCAD's, so text typed at the command line or read from DXF works too: `{\f…|b1|i1;…}`, `\L…\l`, `\O…\o`, `\C1;`, `\H1.5x;`, `\S1/2;` (also `^` for tolerances and `#` for diagonal fractions), `\P`, `\~`.
+- Bold, italic, colour, height changes and stacks can be mixed inside one MTEXT object. Words wrap using the real width of each glyph. Screen, PDF and SVG show the same thing.
+
+## Images (added after the review)
+
+- IMAGEATTACH (IAT) attaches a PNG, JPEG, GIF, WebP or BMP picture. You place it with an insertion point, a width and a rotation. The picture is stored inside the drawing (re-encoded as JPEG, at most 4096 px), so it goes wherever the file goes.
+- IMAGECLIP (ICL) clips an image to a rectangle or polygon, and Delete removes the clip. IMAGEADJUST (IAD) sets the fade. IMAGEFRAME 0/1/2 hides the frames, shows and plots them, or shows them without plotting them. IMAGE (IM) lists, attaches and detaches pictures.
+- MOVE, ROTATE, SCALE, MIRROR, COPY and grips work on images. Images plot to PDF and SVG with their clip and fade.
+
+## More parametric tools (added after the review)
+
+- New geometric constraints: GCTANGENT (line–circle, circle–circle, arcs), GCCOLLINEAR and GCSYMMETRIC (two points mirrored about a line).
+- New dimensional constraints: DCHORIZONTAL, DCVERTICAL, DCLINEAR (pick the direction) and DCANGULAR (between two lines, in degrees).
+- **Formulas.** Any constraint value can be an expression of other parameters, for example `d2 = d1/2` or `ang1 = width/4 + 10`. You can use + − × ÷, ^, brackets, pi and the functions sin, cos, tan (in degrees), sqrt, abs, round, min, max and more. PARAMETERS New adds a user parameter, Edit changes any value or formula, Delete removes one, and List shows them all. When you change one parameter, every formula that uses it updates and the drawing re-solves in one undo step.
+- A **Parametric** ribbon tab holds all the constraint tools. Badges show formulas as `fx:d2=35`.
+
+## Action recorder and tool palettes (added after the review)
+
+- ACTRECORD starts recording commands, typed answers, picks and selections. ACTSTOP saves them as a named macro, which plays when you type its name or use ACTPLAY. Each replayed command is its own undo step. ACTMANAGER lists, renames and deletes macros. Macros are saved in the drawing.
+- TOOLPALETTES (TP, Ctrl+3) opens a palette with these tabs:
+  - **Draw**, **Modify** and **Annotate** tools.
+  - **Blocks**: the drawing's blocks; click one to insert it.
+  - **Actions**: Record and Stop buttons and your macros.
+  - **My Tools**: any commands or macros you add. They are kept in this browser.
+- The Manage tab has an Action Recorder panel.
+
+## ViewCube fix
+
+- The ViewCube no longer shows upside down after switching layouts or reopening a drawing. It redraws whenever its canvas is replaced.
 
 ## Paper space layouts (added after the review)
 

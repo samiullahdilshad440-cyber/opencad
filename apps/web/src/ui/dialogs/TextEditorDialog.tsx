@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react';
-import type { TextEntity } from '@opencad/cad-core';
+import { useEffect, useRef, useState } from 'react';
+import { colorRgb, parseMText, type TextEntity } from '@opencad/cad-core';
 import { useUi } from '../../state/store';
 
 /**
@@ -12,6 +12,31 @@ import { useUi } from '../../state/store';
 const btn = 'px-3 h-7 rounded-sm text-[12px] border border-chrome-500 bg-chrome-600 hover:bg-chrome-500 disabled:opacity-40';
 const input = 'h-7 px-2 bg-chrome-900 border border-chrome-500 rounded-sm text-[13px] focus:outline-none focus:border-brand';
 const JUSTS = ['TL', 'TC', 'TR', 'ML', 'MC', 'MR', 'BL', 'BC', 'BR'];
+const COLORS: [string, number][] = [['Red', 1], ['Yellow', 2], ['Green', 3], ['Cyan', 4], ['Blue', 5], ['Magenta', 6], ['White/Black', 7], ['ByLayer', 256]];
+const tool = 'min-w-7 h-7 px-1.5 rounded-sm text-[13px] border border-chrome-500 bg-chrome-600 hover:bg-chrome-500';
+
+/** What the formatted text will look like (format codes applied). */
+const Preview = ({ value }: { value: string }) => (
+  <div aria-label="Preview" className="mt-2 p-2 bg-white text-black text-[14px] border border-chrome-500 rounded-sm max-h-32 overflow-auto leading-snug">
+    {parseMText(value, 1).map((p, i) => (
+      <div key={i} className="min-h-[1.2em]">
+        {p.map((r, j) => {
+          const rgb = r.color && !(r.color.kind === 'aci' && (r.color.index === 7 || r.color.index === 256)) ? colorRgb(r.color) : null;
+          const style = {
+            fontWeight: r.bold ? 700 : undefined, fontStyle: r.italic ? 'italic' : undefined, fontSize: `${r.scale}em`,
+            textDecoration: [r.underline && 'underline', r.overline && 'overline'].filter(Boolean).join(' ') || undefined,
+            color: rgb ? `rgb(${rgb.join(',')})` : undefined, fontFamily: r.font || undefined,
+          };
+          return r.stack
+            ? <span key={j} style={style} className="inline-flex flex-col align-middle text-[0.6em] leading-none mx-0.5 text-center">
+                <span className={r.stack.kind === '/' ? 'border-b border-black' : ''}>{r.stack.top}</span><span>{r.stack.bottom}</span>
+              </span>
+            : <span key={j} style={style} className="whitespace-pre-wrap">{r.text}</span>;
+        })}
+      </div>
+    ))}
+  </div>
+);
 
 export const TextEditorDialog = () => {
   const editHandle = useUi((s) => s.textEdit);
@@ -26,6 +51,19 @@ export const TextEditorDialog = () => {
   const [width, setWidth] = useState('');
   const [just, setJust] = useState('TL');
   const [spacing, setSpacing] = useState('1');
+  const area = useRef<HTMLTextAreaElement>(null);
+  /** Wrap the selection in format codes (or insert at the caret). */
+  const wrap = (before: string, after: string, fallback = '') => {
+    const t = area.current;
+    if (!t) return;
+    const a = t.selectionStart, b = t.selectionEnd;
+    const sel = text.slice(a, b) || fallback;
+    const next = text.slice(0, a) + before + sel + after + text.slice(b);
+    setText(next);
+    requestAnimationFrame(() => { t.focus(); t.setSelectionRange(a + before.length, a + before.length + sel.length); });
+  };
+  /** Stack the selection ("1/2", "+0.1^-0.1", "3#4") as a fraction, or insert 1/2. */
+  const stack = () => wrap('\\S', ';', '1/2');
   useEffect(() => {
     if (e) { setText(e.value); setHeight(String(e.height)); setWidth(String(e.mtext.width)); setJust(e.mtext.just ?? 'TL'); setSpacing(String(e.mtext.spacing ?? 1)); }
     else if (prompting) setText('');
@@ -75,10 +113,27 @@ export const TextEditorDialog = () => {
             <label className="flex items-center gap-1">Line spacing<input className={`${input} w-14`} value={spacing} onChange={(x) => setSpacing(x.target.value)} aria-label="Line spacing factor" /></label>
           </div>
         )}
-        <div className="p-4">
-          <textarea autoFocus value={text} onChange={(x) => setText(x.target.value)} rows={8} spellCheck
+        <div className="flex flex-wrap gap-1 px-4 pt-3 items-center" role="toolbar" aria-label="Formatting">
+          <button type="button" className={`${tool} font-bold`} title="Bold" aria-label="Bold" onClick={() => wrap('{\\f|b1;', '}')}>B</button>
+          <button type="button" className={`${tool} italic`} title="Italic" aria-label="Italic" onClick={() => wrap('{\\f|i1;', '}')}>I</button>
+          <button type="button" className={`${tool} underline`} title="Underline" aria-label="Underline" onClick={() => wrap('{\\L', '\\l}')}>U</button>
+          <button type="button" className={`${tool} overline`} title="Overline" aria-label="Overline" onClick={() => wrap('{\\O', '\\o}')}>O</button>
+          <select className={`${input} w-28`} aria-label="Colour" value="" onChange={(x) => { if (x.target.value) wrap(`{\\C${x.target.value};`, '}'); }}>
+            <option value="">Colour…</option>{COLORS.map(([n, i]) => <option key={i} value={i}>{n}</option>)}
+          </select>
+          <select className={`${input} w-24`} aria-label="Relative height" value="" onChange={(x) => { if (x.target.value) wrap(`{\\H${x.target.value}x;`, '}'); }}>
+            <option value="">Size…</option>{['0.5', '0.75', '1.5', '2'].map((v) => <option key={v} value={v}>× {v}</option>)}
+          </select>
+          <button type="button" className={tool} title="Stack the selection as a fraction (select e.g. 1/2)" aria-label="Stack" onClick={stack}>a/b</button>
+          <select className={`${input} w-24`} aria-label="Symbol" value="" onChange={(x) => { if (x.target.value) wrap(x.target.value, ''); }}>
+            <option value="">Symbol…</option><option value="%%d">° Degrees</option><option value="%%p">± Plus/minus</option><option value="%%c">Ø Diameter</option>
+          </select>
+        </div>
+        <div className="p-4 pt-2">
+          <textarea ref={area} autoFocus value={text} onChange={(x) => setText(x.target.value)} rows={8} spellCheck
             aria-label="Text" className="w-full p-2 bg-white text-black font-sans text-[14px] border border-chrome-500 rounded-sm focus:outline-none focus:border-brand resize-y" />
-          <p className="text-[11px] text-ink-dim mt-1">Enter starts a new paragraph. Lines wrap to the frame width. Ctrl+Enter = OK.</p>
+          <p className="text-[11px] text-ink-dim mt-1">Enter starts a new paragraph. Lines wrap to the frame width. Ctrl+Enter = OK. Formatting is stored as MTEXT format codes ({'\\L … \\l, {\\C1;…}, \\S1/2;'}), so it survives DXF.</p>
+          {/[\\{}]/.test(text) && <Preview value={text} />}
         </div>
         <div className="flex justify-end gap-2 px-3 py-2 border-t border-chrome-500">
           <button type="submit" className={btn}>OK</button>

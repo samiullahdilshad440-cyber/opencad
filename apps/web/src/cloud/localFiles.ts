@@ -1,4 +1,4 @@
-import { blockFromEntities, defineBlock, type DocumentSnapshot } from '@opencad/cad-core';
+import { blockFromEntities, defineBlock, type DocumentSnapshot, type ImageData as RasterImage } from '@opencad/cad-core';
 import { readDxf, writeDxf, writePdf, writeSvg, type PaperSize } from '@opencad/cad-io';
 import { DocumentSnapshotSchema } from '@opencad/protocol';
 import { runCommand, useUi } from '../state/store';
@@ -57,6 +57,38 @@ export const pickFile = (accept: string): Promise<File | null> =>
     input.onchange = () => resolve(input.files?.[0] ?? null);
     input.click();
   });
+
+/**
+ * IMAGEATTACH: read a picture, re-encode it as JPEG (at most 4096 px on its
+ * long side, transparency on white) so it embeds in PDF plots and keeps the
+ * drawing small, then hand it to the core command for placement.
+ */
+export const attachImage = async (file: File): Promise<RasterImage | null> => {
+  const { engine } = useUi.getState();
+  if (file.size > 50 * 1024 * 1024) { engine.print('IMAGEATTACH: image is larger than 50 MB.'); return null; }
+  const url = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const i = new Image();
+      i.onload = () => resolve(i);
+      i.onerror = () => reject(new Error('not a picture this browser can read'));
+      i.src = url;
+    });
+    const k = Math.min(1, 4096 / Math.max(img.naturalWidth, img.naturalHeight));
+    const w = Math.max(1, Math.round(img.naturalWidth * k)), h = Math.max(1, Math.round(img.naturalHeight * k));
+    const canvas = Object.assign(document.createElement('canvas'), { width: w, height: h });
+    const g = canvas.getContext('2d')!;
+    g.fillStyle = '#ffffff';
+    g.fillRect(0, 0, w, h);
+    g.drawImage(img, 0, 0, w, h);
+    return { name: file.name, data: canvas.toDataURL('image/jpeg', 0.9), w, h };
+  } catch (e) {
+    engine.print(`IMAGEATTACH: could not read ${file.name} (${e instanceof Error ? e.message : String(e)}).`);
+    return null;
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+};
 
 /**
  * XREF / XATTACH: bring another drawing (.ocad or .dxf) in as an external

@@ -32,6 +32,11 @@ const base = {
   lineweight: z.number().int().min(-3).max(211),
   transparency: z.number().int().min(-1).max(90),
   space: name,
+  anno: z.object({
+    scales: z.array(z.number().finite().positive()).min(1).max(100),
+    at: z.number().finite().positive(),
+    reps: z.record(z.lazy((): z.ZodTypeAny => z.array(EntitySchema).max(10_000))).optional(),
+  }).optional(),
 };
 const positive = z.number().finite().positive();
 
@@ -69,6 +74,7 @@ export const EntitySchema: z.ZodType<CadEntity> = z.discriminatedUnion('type', [
     vertices: z.array(z.object({ x: finite, y: finite, bulge: finite, startWidth: finite.min(0).optional(), endWidth: finite.min(0).optional() })).min(2).max(100_000),
     closed: z.boolean(), constantWidth: z.number().finite().min(0),
     vport: z.object({ center: Vec2Schema, scale: z.number().finite().positive(), locked: z.boolean().optional(), off: z.boolean().optional(), frozen: z.array(z.string().max(255)).max(10_000).optional() }).optional(),
+    image: z.object({ id: z.string().max(64), origin: Vec2Schema, u: Vec2Schema, v: Vec2Schema, fade: z.number().finite().min(0).max(100).optional() }).optional(),
   }),
   z.object({
     ...base, type: z.literal('ELLIPSE'), center: Vec2Schema, majorAxis: Vec2Schema,
@@ -85,6 +91,7 @@ export const EntitySchema: z.ZodType<CadEntity> = z.discriminatedUnion('type', [
       width: z.number().finite().nonnegative(), just: z.enum(['TL', 'TC', 'TR', 'ML', 'MC', 'MR', 'BL', 'BC', 'BR']).optional(),
       spacing: z.number().finite().positive().max(10).optional(),
     }).optional(),
+    bold: z.boolean().optional(), italic: z.boolean().optional(), font: z.string().max(255).optional(),
   }),
   z.object({ ...base, type: z.literal('3DSOLID'), shape: SolidShapeSchema, matrix: z.array(finite).length(16) }),
   z.object({

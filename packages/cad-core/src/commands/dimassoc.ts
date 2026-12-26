@@ -1,5 +1,5 @@
 import { CadDocument } from '../document/CadDocument';
-import type { DimAssoc, DimMeta, DimRef, Handle, InsertEntity } from '../entities/types';
+import type { CadEntity, DimAssoc, DimMeta, DimRef, Handle, InsertEntity } from '../entities/types';
 import { normAngle } from '../math/angle';
 import { add, angleOf, dot, len, perp, scale, sub, type Vec2 } from '../math/vec';
 import { linearDimension } from './annotate';
@@ -83,16 +83,22 @@ export const followAssoc = (doc: CadDocument, d: DimMeta): DimMeta | null => {
   }
 };
 
-/** Redraw a dimension from new defining points, keeping its handle, block, layer and colour. */
-export const rebuildDimension = (doc: CadDocument, e: Dim, m: DimMeta): void => {
+/**
+ * Draw a dimension's pieces from defining points (at DIMSCALE `k` when given)
+ * without touching the dimension itself: the drawing happens in the document
+ * and is removed again, so the net change is nothing.
+ */
+export const dimensionPieces = (doc: CadDocument, e: Dim, m: DimMeta, k?: number): { entities: CadEntity[]; dim: DimMeta } | null => {
   const ctx = quietCtx(doc);
   const sv = doc.sysvars;
-  const keep = { CLAYER: sv.CLAYER, DIMASSOC: sv.DIMASSOC, _LASTDIM: sv._LASTDIM };
+  const keep = { CLAYER: sv.CLAYER, DIMASSOC: sv.DIMASSOC, _LASTDIM: sv._LASTDIM, DIMSCALE: sv.DIMSCALE, DIMANNO: sv.DIMANNO };
   const before = new Set(doc.entities.keys());
+  let out: { entities: CadEntity[]; dim: DimMeta } | null = null;
   doc.batch(() => {
     try {
       if (doc.layers.has(e.layer)) sv.CLAYER = e.layer;
       sv.DIMASSOC = 2;
+      if (k !== undefined) { sv.DIMSCALE = k; sv.DIMANNO = 0; }
       whileRegenerating(() => {
         const t = m.text;
         if (m.kind === 'linear') linearDimension(ctx, m.p1!, m.p2!, m.loc!, m.vertical ? 'vertical' : 'horizontal', t);
@@ -105,15 +111,38 @@ export const rebuildDimension = (doc: CadDocument, e: Dim, m: DimMeta): void => 
       });
       const made = [...doc.entities.values()].filter((x) => !before.has(x.handle));
       const ins = made.find(isDimension);
-      if (!ins) { for (const x of made) doc.deleteEntity(x.handle); return; }
-      doc.setBlock({ name: e.block, description: 'Dimension', entities: ins.entities });
-      const dim: DimMeta = { ...ins.dim, ...(m.text !== undefined && { text: m.text }), ...(m.assoc && { assoc: m.assoc }) };
-      doc.modifyEntity(e.handle, (x) => ({ ...x, entities: ins.entities, dim }) as Dim);
-      doc.deleteEntity(ins.handle);
-      doc.deleteBlock(ins.block);
+      if (ins) {
+        out = { entities: ins.entities, dim: ins.dim };
+        doc.deleteEntity(ins.handle);
+        doc.deleteBlock(ins.block);
+      }
+      for (const x of made) if (x !== ins && doc.entities.has(x.handle)) doc.deleteEntity(x.handle);
     } finally {
-      sv.CLAYER = keep.CLAYER; sv.DIMASSOC = keep.DIMASSOC; sv._LASTDIM = keep._LASTDIM;
+      sv.CLAYER = keep.CLAYER; sv.DIMASSOC = keep.DIMASSOC; sv._LASTDIM = keep._LASTDIM; sv.DIMSCALE = keep.DIMSCALE; sv.DIMANNO = keep.DIMANNO;
     }
+  });
+  return out;
+};
+
+/** Redraw a dimension from new defining points, keeping its handle, block, layer and colour (and every annotative representation). */
+export const rebuildDimension = (doc: CadDocument, e: Dim, m: DimMeta): void => {
+  const at = e.anno?.at;
+  const made = dimensionPieces(doc, e, m, at);
+  if (!made) return;
+  doc.batch(() => {
+    let anno = e.anno;
+    if (anno && anno.scales.length > 1) {
+      const reps: Record<string, CadEntity[]> = {};
+      for (const k of anno.scales) {
+        if (k === anno.at) continue;
+        const r = dimensionPieces(doc, e, m, k);
+        if (r) reps[String(k)] = r.entities;
+      }
+      anno = { ...anno, reps };
+    }
+    doc.setBlock({ name: e.block, description: 'Dimension', entities: made.entities });
+    const dim: DimMeta = { ...made.dim, ...(m.text !== undefined && { text: m.text }), ...(m.assoc && { assoc: m.assoc }) };
+    doc.modifyEntity(e.handle, (x) => ({ ...x, entities: made.entities, dim, ...(anno && { anno }) }) as Dim);
   });
 };
 
