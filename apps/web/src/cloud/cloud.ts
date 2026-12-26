@@ -1,4 +1,4 @@
-import { CLOUD_ENABLED } from './config';
+import { CLOUD_ENABLED, LIVE_ENABLED } from './config';
 import { diffToSnapshot, SHARED_SYSVARS, type CadDocument, type CollabState, type DocumentSnapshot } from '@opencad/cad-core';
 import { create } from 'zustand';
 import { useUi } from '../state/store';
@@ -193,7 +193,9 @@ export const saveAsCloudProject = async (name: string) => {
   await saveNow();
   const cur = useCloud.getState().project;
   if (cur?.id === p.id && boundDoc) startLive(p.id, boundDoc, 0);
-  print(`Saved to the cloud as "${p.name}". Changes now save automatically, and people you share it with can edit it with you live.`);
+  print(LIVE_ENABLED
+    ? `Saved to the cloud as "${p.name}". Changes now save automatically, and people you share it with can edit it with you live.`
+    : `Saved to the cloud as "${p.name}". Changes now save automatically, and people you share it with can open and edit it.`);
 };
 
 export const renameProject = async (name: string) => {
@@ -324,11 +326,15 @@ export const startServerExport = async (format: 'dxf' | 'svg' | 'pdf' | 'dwg', p
   else if (useUi.getState().dirty) await saveNow();
   const { data } = await api<JobStatus>('/v1/exports', { method: 'POST', body: { projectId: p.id, format, ...(format === 'pdf' && { paper }) } });
   onStatus(data);
-  await followJob(data.id, onStatus);
+  await followJob(data, onStatus);
 };
 
-/** SSE first; falls back to polling if the stream can't be opened. */
-export const followJob = async (id: string, onStatus: (s: JobStatus) => void) => {
+const finished = (s: JobStatus) => s.state === 'completed' || s.state === 'failed';
+
+/** SSE first; falls back to polling if the stream can't be opened. A job that already finished (serverless API) needs neither. */
+export const followJob = async (first: JobStatus, onStatus: (s: JobStatus) => void) => {
+  if (finished(first)) return first;
+  const id = first.id;
   let last: JobStatus | undefined;
   try {
     await streamJob<JobStatus>(id, (s) => { last = s; onStatus(s); });
@@ -344,7 +350,7 @@ export const followJob = async (id: string, onStatus: (s: JobStatus) => void) =>
 export const uploadForImport = async (file: File, onStatus: (s: JobStatus) => void) => {
   const { data } = await api<JobStatus>(`/v1/imports?filename=${encodeURIComponent(file.name)}`, { method: 'POST', raw: file, headers: { 'Content-Type': 'application/octet-stream' } });
   onStatus(data);
-  const done = await followJob(data.id, onStatus);
+  const done = await followJob(data, onStatus);
   if (done.state === 'completed' && done.projectId) {
     const p = (await api<CloudProject>(`/v1/projects/${done.projectId}`)).data;
     await openProject(p);

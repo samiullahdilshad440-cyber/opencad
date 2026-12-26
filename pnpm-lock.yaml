@@ -14,6 +14,9 @@ importers:
       '@types/node':
         specifier: ^22.10.2
         version: 22.20.8
+      esbuild:
+        specifier: 0.25.12
+        version: 0.25.12
       turbo:
         specifier: ^2.3.3
         version: 2.11.17

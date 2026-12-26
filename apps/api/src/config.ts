@@ -48,6 +48,12 @@ const Env = z.object({
   /** Multiply every rate limit (load-test environments). */
   RATE_LIMIT_SCALE: z.coerce.number().min(1).max(10_000).default(1),
   TRUST_PROXY: z.preprocess((v) => v === 'true' || v === '1', z.boolean()).default(false),
+  /**
+   * Running as a serverless function (Vercel): no live collaboration (no
+   * long-lived sockets), jobs finish inside the request, nothing cached in
+   * memory between instances, a small database pool.
+   */
+  SERVERLESS: z.preprocess((v) => v === 'true' || v === '1', z.boolean()).default(false),
 });
 
 export type Config = Omit<z.infer<typeof Env>, 'API_PUBLIC_URL'> & { API_PUBLIC_URL: string; jwtSecret: string; fileUrlSecret: string; secureCookies: boolean };

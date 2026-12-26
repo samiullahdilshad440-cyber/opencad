@@ -7,6 +7,13 @@ export interface Cache {
   del(...keys: string[]): Promise<void>;
 }
 
+/** No caching: for serverless instances, which can't tell each other when something changes. */
+export class NullCache implements Cache {
+  async get<T>(_key: string): Promise<T | undefined> { return undefined; }
+  async set() { /* not cached */ }
+  async del() { /* nothing cached */ }
+}
+
 export class MemoryCache implements Cache {
   private m = new Map<string, { v: string; exp: number }>();
   async get<T>(key: string) {

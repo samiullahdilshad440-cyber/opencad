@@ -1,4 +1,4 @@
-import { LIVE_URL } from './config';
+import { LIVE_ENABLED, LIVE_URL } from './config';
 import { CollabClient, type CadDocument, type CollabState, type Handle, type PeerInfo, type Role, type ServerMessage, type Vec2 } from '@opencad/cad-core';
 import { create } from 'zustand';
 import { setCursorListener, view } from '../cad/viewRef';
@@ -210,6 +210,8 @@ let session: LiveSession | null = null;
 
 export const startLive = (projectId: string, doc: CadDocument, seq: number, restore?: CollabState) => {
   session?.stop();
+  // Without live collaboration the drawing autosaves through the REST API instead.
+  if (!LIVE_ENABLED) { session = null; return null; }
   session = new LiveSession(projectId, doc, seq, restore);
   return session;
 };

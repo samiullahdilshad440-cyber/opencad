@@ -21,7 +21,9 @@ export const buildServer = async (deps: Deps): Promise<FastifyInstance> => {
     trustProxy: config.TRUST_PROXY,
   });
 
-  await app.register(websocket, { options: { maxPayload: 32 * 1024 * 1024, perMessageDeflate: config.LIVE_WS_DEFLATE ? { threshold: 16 * 1024 } : false } });
+  // Serverless hosts can't keep sockets open, so live collaboration is off there.
+  const live = !config.SERVERLESS;
+  if (live) await app.register(websocket, { options: { maxPayload: 32 * 1024 * 1024, perMessageDeflate: config.LIVE_WS_DEFLATE ? { threshold: 16 * 1024 } : false } });
   await app.register(cookie, { secret: createHash('sha256').update(`cookie:${config.fileUrlSecret}`).digest('base64url') });
   registerSecurity(app, deps);
 
@@ -48,8 +50,8 @@ export const buildServer = async (deps: Deps): Promise<FastifyInstance> => {
 
   await authRoutes(app, deps);
   const projects = await projectRoutes(app, deps, hub);
-  await liveRoutes(app, deps, hub, projects.access);
+  if (live) await liveRoutes(app, deps, hub, projects.access);
   await jobRoutes(app, deps, projects);
-  await hub.recover(app.log);
+  if (live) await hub.recover(app.log);
   return app;
 };

@@ -14,11 +14,11 @@ export interface Sql extends Queryable {
   close(): Promise<void>;
 }
 
-export const createPostgres = async (url: string, caCert?: string): Promise<Sql> => {
+export const createPostgres = async (url: string, caCert?: string, max = 10): Promise<Sql> => {
   const { default: pg } = await import('pg');
   // With a CA certificate the server's certificate is checked against it (the URL's sslmode would override this, so it is dropped).
   const conn = caCert ? url.replace(/([?&])sslmode=[^&]*&?/, '$1').replace(/[?&]$/, '') : url;
-  const pool = new pg.Pool({ connectionString: conn, max: 10, ...(caCert && { ssl: { ca: caCert.replace(/\\n/g, '\n'), rejectUnauthorized: true } }) });
+  const pool = new pg.Pool({ connectionString: conn, max, ...(caCert && { ssl: { ca: caCert.replace(/\\n/g, '\n'), rejectUnauthorized: true } }) });
   return {
     kind: 'postgres',
     query: async <T>(text: string, params?: unknown[]) => ({ rows: (await pool.query(text, params)).rows as T[] }),

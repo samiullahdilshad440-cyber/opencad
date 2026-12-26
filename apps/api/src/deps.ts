@@ -7,7 +7,7 @@ import type { Config } from './config';
 import { migrate } from './db/migrations';
 import { Repo } from './db/repo';
 import { createPglite, createPostgres, type Sql } from './db/sql';
-import { MemoryCache, RedisCache, type Cache } from './infra/cache';
+import { MemoryCache, NullCache, RedisCache, type Cache } from './infra/cache';
 import { MemoryRateLimiter, RedisRateLimiter, type RateLimiter } from './infra/ratelimit';
 
 export interface Deps {
@@ -30,9 +30,10 @@ export interface Deps {
  */
 export const createDeps = async (config: Config, opts: { memory?: boolean } = {}): Promise<Deps> => {
   const dataDir = resolve(config.DATA_DIR);
-  if (!opts.memory) await mkdir(dataDir, { recursive: true });
+  // Local folders are only for the embedded database and file store (serverless hosts have no writable disk).
+  if (!opts.memory && !(config.DATABASE_URL && config.S3_BUCKET)) await mkdir(dataDir, { recursive: true });
 
-  const sql = config.DATABASE_URL ? await createPostgres(config.DATABASE_URL, config.DATABASE_CA_CERT) : await createPglite(opts.memory ? undefined : join(dataDir, 'pg'));
+  const sql = config.DATABASE_URL ? await createPostgres(config.DATABASE_URL, config.DATABASE_CA_CERT, config.SERVERLESS ? 3 : 10) : await createPglite(opts.memory ? undefined : join(dataDir, 'pg'));
   await migrate(sql);
 
   const signer = { baseUrl: config.API_PUBLIC_URL, secret: config.fileUrlSecret };
@@ -53,7 +54,7 @@ export const createDeps = async (config: Config, opts: { memory?: boolean } = {}
   return {
     config, sql, repo: new Repo(sql), store, queue,
     limiter: redis ? new RedisRateLimiter(redis) : new MemoryRateLimiter(),
-    cache: redis ? new RedisCache(redis) : new MemoryCache(),
+    cache: redis ? new RedisCache(redis) : config.SERVERLESS ? new NullCache() : new MemoryCache(),
     async close() { await queue.close(); await sql.close(); redis?.disconnect(); },
   };
 };

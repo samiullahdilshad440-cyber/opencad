@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
-import { isGzip, verifyLocalUrl, type JobRecord } from '@opencad/worker';
+import { isGzip, verifyLocalUrl, type JobQueue, type JobRecord } from '@opencad/worker';
 import { z } from 'zod';
 import type { Deps } from '../deps';
 import { cleanText, HttpError, notFound, parse, requireUser } from '../http';
@@ -64,6 +64,18 @@ export const jobRoutes = async (app: FastifyInstance, deps: Deps, projects: Proj
   };
   queue.onCompleted((rec) => { void finalizeImport(rec).catch((e) => app.log.error(e, 'import finalize failed')); });
 
+  /**
+   * Serverless: the job runs to the end inside this request (the instance may
+   * stop once the response is sent, and the next request may reach another one).
+   */
+  const settle = async (id: string): Promise<JobRecord> => {
+    const rec = config.SERVERLESS && 'waitFor' in queue
+      ? await (queue as JobQueue & { waitFor(id: string): Promise<JobRecord> }).waitFor(id)
+      : (await queue.get(id))!;
+    await finalizeImport(rec);
+    return rec;
+  };
+
   const ownedJob = async (req: FastifyRequest) => {
     const user = requireUser(req);
     const { id } = parse(z.object({ id: z.string().uuid() }), req.params, 'job id');
@@ -89,7 +101,7 @@ export const jobRoutes = async (app: FastifyInstance, deps: Deps, projects: Proj
     });
     await repo.recordJob(id, user.id, p.id, 'export', body.format);
     await repo.audit(user.id, 'project.export', p.id, { format: body.format, seq: p.head_revision }, req.ip);
-    return reply.code(202).header('Location', `/v1/jobs/${id}`).send(await statusDto((await queue.get(id))!));
+    return reply.code(202).header('Location', `/v1/jobs/${id}`).send(await statusDto(await settle(id)));
   });
 
   // Raw upload bodies: DXF/DWG bytes, optionally gzip-compressed.
@@ -116,7 +128,7 @@ export const jobRoutes = async (app: FastifyInstance, deps: Deps, projects: Proj
     await store.put(uploadKey, bytes, 'application/octet-stream');
     const id = await queue.add({ kind: 'import', userId: user.id, projectId: p.id, uploadKey, filename: q.filename, format: kind, outKey: `projects/${p.id}/r1-import.json.gz` });
     await repo.recordJob(id, user.id, p.id, 'import', kind);
-    return reply.code(202).header('Location', `/v1/jobs/${id}`).send({ ...(await statusDto((await queue.get(id))!)), projectId: p.id });
+    return reply.code(202).header('Location', `/v1/jobs/${id}`).send({ ...(await statusDto(await settle(id))), projectId: p.id });
   });
 
   app.get('/v1/jobs/:id', async (req) => {
