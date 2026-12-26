@@ -6,6 +6,7 @@ services:
     name: opencad-api
     runtime: node
     plan: free
+    region: singapore
     buildCommand: corepack enable && pnpm install --frozen-lockfile && pnpm turbo run build --filter=@opencad/api^...
     startCommand: pnpm --filter @opencad/api start
     healthCheckPath: /healthz
